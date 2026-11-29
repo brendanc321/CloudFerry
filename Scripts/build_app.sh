@@ -9,7 +9,7 @@ if [ -d /Library/Developer/CommandLineTools ]; then
 fi
 
 CONFIG="${1:-release}"
-APP="build/CloudFerry.app"
+APP="${CLOUDFERRY_APP_OUT:-build/CloudFerry.app}"   # override to build next to a copy that is still running
 BIN_NAME="CloudFerry"
 
 echo "==> swift build ($CONFIG)"
@@ -66,8 +66,8 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
   <key>CFBundleExecutable</key><string>CloudFerry</string>
   <key>CFBundleIconFile</key><string>CloudFerry</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleVersion</key><string>14</string>
-  <key>CFBundleShortVersionString</key><string>1.3.1</string>
+  <key>CFBundleVersion</key><string>15</string>
+  <key>CFBundleShortVersionString</key><string>1.3.2</string>
   <key>CFBundleDocumentTypes</key>
   <array>
     <dict>

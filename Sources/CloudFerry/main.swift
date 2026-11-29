@@ -30,6 +30,15 @@ if let l = ProcessInfo.processInfo.environment["CLOUDFERRY_LANG"], let lang = La
     Loc.current = lang
 }
 
+// 只允许一个 CloudFerry 在跑：两个实例会读写同一个队列文件，同一个任务会被传两遍，界面也会互相拖慢
+// （2026-11 实际发生过：重启后 /Applications 里的和开发目录里的各开了一个）。
+// 用文件锁而不是查进程列表：两个同时启动也只有一个能拿到锁；进程退出/崩溃时系统自动释放。
+// 测试用 CLOUDFERRY_DATA_DIR 时锁文件在测试目录里，不会和正在用的 App 冲突。
+if !SingleInstance.acquire() {
+    SingleInstance.wakeRunningCopy()
+    exit(0)
+}
+
 MainActor.assumeIsolated {
     let app = NSApplication.shared
     let delegate = AppDelegate()

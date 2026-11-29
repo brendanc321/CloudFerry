@@ -43,7 +43,7 @@ final class SpeedTestVC: NSViewController, Refreshable {
         add(resultBox)
 
         tester.objectWillChange.receive(on: RunLoop.main).sink { [weak self] in self?.refreshResults() }.store(in: &cancellables)
-        engine.objectWillChange.receive(on: RunLoop.main).sink { [weak self] in self?.syncTargets() }.store(in: &cancellables)
+        engine.uiChange.sink { [weak self] in self?.syncTargets() }.store(in: &cancellables)
         syncTargets()
         refreshResults()
     }

@@ -30,7 +30,11 @@ final class TransfersVC: NSViewController, Refreshable {
 
     // 增量刷新签名 + 行复用
     private var jobRows: [UUID: JobRowView] = [:]
+    private var rowSigs: [UUID: String] = [:]
     private var lastQueueSig = "", lastBannerSig = "", lastVolumeSig = ""
+    /// 队列很长时只画前面一部分（几百张卡片同时排版会把主线程卡死）；点「显示全部」再展开
+    private var showAllActive = false, showAllDone = false
+    private static let activeCap = 30, doneCap = 10
 
     init(engine: QueueEngine) { self.engine = engine; super.init(nibName: nil, bundle: nil) }
     required init?(coder: NSCoder) { fatalError() }
@@ -79,7 +83,7 @@ final class TransfersVC: NSViewController, Refreshable {
             }
         }
 
-        engine.objectWillChange.receive(on: RunLoop.main).sink { [weak self] in self?.refresh() }.store(in: &cancellables)
+        engine.uiChange.sink { [weak self] in self?.refresh() }.store(in: &cancellables)
         refresh()
     }
 
@@ -200,6 +204,8 @@ final class TransfersVC: NSViewController, Refreshable {
     // MARK: Refresh
 
     private func refresh() {
+        // 不在屏幕上时不刷新（切回来时 refreshOnShow 会补一次）
+        guard isViewLoaded, view.window != nil else { return }
         if let job = engine.activeJob {
             subtitle.stringValue = L("正在传输 ", "Transferring ") + job.sourceLabel
                 + (engine.queuedCount > 0 ? L(" · 另有 \(engine.queuedCount) 个排队", " · \(engine.queuedCount) more queued") : "")
@@ -229,14 +235,18 @@ final class TransfersVC: NSViewController, Refreshable {
         if vsig != lastVolumeSig { lastVolumeSig = vsig; renderVolumes() }
 
         // 签名里必须包含“是否已知总大小”和“是否在校验”，否则进度条/校验中状态永远出不来（旧版 bug）
-        let qsig = engine.jobs.map { j in
-            "\(j.id.uuidString)\(j.status.rawValue)\(j.verified)\(j.hasSizeInfo)\(engine.verifyingJobs.contains(j.id))\(j.autoRetries ?? 0)\(j.verifyNote ?? "")|"
-        }.joined() + "\(engine.globalPaused)"
+        var qsig = "\(engine.globalPaused)|\(showAllActive)|\(showAllDone)|"
+        qsig.reserveCapacity(engine.jobs.count * 48)
+        for j in engine.jobs { qsig += rowSig(j); qsig += "|" }
         if qsig != lastQueueSig {
             lastQueueSig = qsig; rebuildQueue()
-        } else {
-            for job in engine.jobs where job.status == .running { jobRows[job.id]?.updateLiveStats(job) }
         }
+        for job in engine.jobs where job.status == .running { jobRows[job.id]?.updateLiveStats(job) }
+    }
+
+    /// 一行卡片的外观取决于这些字段；字段不变就复用原来的卡片（不重建、不重新排版）
+    private func rowSig(_ j: TransferJob) -> String {
+        "\(j.id.uuidString)\(j.status.rawValue)\(j.verified)\(j.hasSizeInfo)\(engine.verifyingJobs.contains(j.id))\(j.autoRetries ?? 0)\(j.verifyNote ?? "")\(j.sourceLabel)\(j.includeFiles?.count ?? -1)\(j.error?.count ?? 0)"
     }
 
     private func updateMetrics() {
@@ -272,22 +282,84 @@ final class TransfersVC: NSViewController, Refreshable {
         bannerBox.isHidden = bannerBox.arrangedSubviews.isEmpty
     }
 
+    /// 增量更新队列：按任务 id 复用卡片，只重建外观有变化的那几张；
+    /// 队列很长时只显示进行中/排队的前 \(activeCap) 个 + 最近结束的 \(doneCap) 个，其余折叠成一行「显示全部」。
     private func rebuildQueue() {
-        queueBox.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        jobRows.removeAll()
         let empty = engine.jobs.isEmpty
         queueSection.isHidden = empty
         dropHeight.constant = empty ? 168 : 118
-        guard !empty else { return }
-        let active = engine.jobs.filter { !$0.status.isFinal }.count
-        let done = engine.jobs.count - active
-        queueDetail.stringValue = [active > 0 ? L("\(active) 个进行中/排队", "\(active) active") : nil,
-                                   done > 0 ? L("\(done) 个已结束", "\(done) finished") : nil].compactMap { $0 }.joined(separator: " · ")
-        for job in engine.jobs {
-            let row = JobRowView(job: job, engine: engine)
-            jobRows[job.id] = row
-            queueBox.addArrangedSubview(row); pinWidth(row, to: queueBox)
+        let active = engine.jobs.filter { !$0.status.isFinal }
+        let done = engine.jobs.filter { $0.status.isFinal }
+        queueDetail.stringValue = [!active.isEmpty ? L("\(active.count) 个进行中/排队", "\(active.count) active") : nil,
+                                   !done.isEmpty ? L("\(done.count) 个已结束", "\(done.count) finished") : nil].compactMap { $0 }.joined(separator: " · ")
+
+        let shownActive = showAllActive ? active : Array(active.prefix(Self.activeCap))
+        queueBox.tailBefore = active.count > shownActive.count ? active[shownActive.count].id : nil
+        let shownDone = showAllDone ? done : Array(done.suffix(Self.doneCap))
+        // 排队序号（「排在第 N 个」）单独算一次，避免每张卡片各自遍历整个队列
+        var queuePos: [UUID: Int] = [:]
+        var n = 0
+        for j in engine.jobs where j.status == .queued { n += 1; queuePos[j.id] = n }
+
+        var wanted: [NSView] = []
+        var keep = Set<UUID>()
+        func row(for job: TransferJob) -> JobRowView {
+            keep.insert(job.id)
+            let sig = rowSig(job)
+            if let r = jobRows[job.id], rowSigs[job.id] == sig {
+                r.setQueuePosition(queuePos[job.id])
+                return r
+            }
+            let r = JobRowView(job: job, engine: engine, queuePosition: queuePos[job.id])
+            jobRows[job.id] = r; rowSigs[job.id] = sig
+            return r
         }
+        for j in shownActive { wanted.append(row(for: j)) }
+        if active.count > shownActive.count {
+            wanted.append(moreRow(L("还有 \(active.count - shownActive.count) 个任务在排队", "\(active.count - shownActive.count) more queued"),
+                                  button: L("显示全部", "Show all")) { [weak self] in self?.showAllActive = true; self?.refresh() })
+        } else if showAllActive && active.count > Self.activeCap {
+            wanted.append(moreRow(nil, button: L("收起", "Show less")) { [weak self] in self?.showAllActive = false; self?.refresh() })
+        }
+        if done.count > shownDone.count {
+            wanted.append(moreRow(L("另有 \(done.count - shownDone.count) 个已结束的任务", "\(done.count - shownDone.count) more finished"),
+                                  button: L("显示全部", "Show all")) { [weak self] in self?.showAllDone = true; self?.refresh() })
+        } else if showAllDone && done.count > Self.doneCap {
+            wanted.append(moreRow(nil, button: L("收起", "Show less")) { [weak self] in self?.showAllDone = false; self?.refresh() })
+        }
+        for j in shownDone { wanted.append(row(for: j)) }
+
+        // 丢掉已经不显示的卡片
+        for id in jobRows.keys where !keep.contains(id) { jobRows[id] = nil; rowSigs[id] = nil }
+        // 顺序和内容都没变就什么都不做；否则只替换需要变的子视图
+        let current = queueBox.arrangedSubviews
+        if current.count == wanted.count && zip(current, wanted).allSatisfy({ $0 === $1 }) { return }
+        let wantedSet = Set(wanted.map { ObjectIdentifier($0) })
+        for v in current where !wantedSet.contains(ObjectIdentifier(v)) { v.removeFromSuperview() }
+        for (i, v) in wanted.enumerated() {
+            if i < queueBox.arrangedSubviews.count, queueBox.arrangedSubviews[i] === v { continue }
+            if v.superview === queueBox {
+                queueBox.removeArrangedSubview(v)
+                queueBox.insertArrangedSubview(v, at: i)
+            } else {
+                queueBox.insertArrangedSubview(v, at: i)
+                pinWidth(v, to: queueBox)
+            }
+        }
+    }
+
+    /// 折叠行：「还有 N 个 · 显示全部」
+    private func moreRow(_ text: String?, button: String, action: @escaping () -> Void) -> NSView {
+        let b = CFButton(button, style: .plain, size: .small, action: action)
+        var items: [NSView] = []
+        if let text {
+            let l = makeLabel(text, color: .secondaryLabelColor); l.font = Typo.caption
+            items.append(l)
+        }
+        items += [flexibleSpacer(), b]
+        let r = hstack(items, spacing: 8, alignment: .centerY)
+        r.edgeInsets = NSEdgeInsets(top: 2, left: 18, bottom: 2, right: 8)
+        return r
     }
 
     private func addBanner(_ b: NSView) { bannerBox.addArrangedSubview(b); pinWidth(b, to: bannerBox) }
@@ -430,14 +502,17 @@ final class QueueStackView: NSStackView {
     }
     required init?(coder: NSCoder) { fatalError() }
 
-    private var rows: [JobRowView] { arrangedSubviews.compactMap { $0 as? JobRowView } }
+    /// 只有「未结束」的卡片参与排序（已结束的显示在下面，拖到它们前面没有意义）
+    private var rows: [JobRowView] { arrangedSubviews.compactMap { $0 as? JobRowView }.filter { !$0.isFinalRow } }
+    /// 队列被折叠时，拖到最后一张可见卡片下面 = 插到第一个没显示出来的任务前面（而不是整个队列的最后）
+    var tailBefore: UUID?
 
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { draggingUpdated(sender) }
     override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
         guard sender.draggingPasteboard.string(forType: Self.jobType) != nil else { return [] }
         let p = convert(sender.draggingLocation, from: nil)
         // 找到鼠标所在位置之后的第一行 → 插入到它前面
-        var before: UUID? = nil
+        var before: UUID? = tailBefore
         var lineY: CGFloat = rows.last.map { isFlipped ? $0.frame.maxY + 5 : $0.frame.minY - 5 } ?? 0
         for r in rows {
             let mid = r.frame.midY
@@ -477,6 +552,17 @@ final class JobRowView: ThemedBox, NSDraggingSource {
     private var mouseDownPoint: NSPoint?
 
     private var livePct: NSTextField?
+    private var posLabel: NSTextField?
+    private var queuePosition: Int?
+
+    func setQueuePosition(_ pos: Int?) {
+        guard pos != queuePosition, let pos else { return }
+        queuePosition = pos
+        posLabel?.stringValue = Self.posString(pos)
+    }
+    static func posString(_ pos: Int) -> String {
+        L("排在第 \(pos) 个 · 拖动卡片可调整顺序", "#\(pos) in line · drag to reorder")
+    }
 
     func updateLiveStats(_ job: TransferJob) {
         liveBar?.progress = job.progress
@@ -496,10 +582,11 @@ final class JobRowView: ThemedBox, NSDraggingSource {
         return L("正在传 ", "Now ") + first + more
     }
 
-    init(job: TransferJob, engine: QueueEngine) {
+    init(job: TransferJob, engine: QueueEngine, queuePosition: Int? = nil) {
         self.engine = engine
         self.jobID = job.id
         self.job = job
+        self.queuePosition = queuePosition
         super.init(frame: .zero)
         fillColor = Theme.card
         glassCapable = true
@@ -508,7 +595,7 @@ final class JobRowView: ThemedBox, NSDraggingSource {
         boxRadius = Theme.Radius.card
         translatesAutoresizingMaskIntoConstraints = false
 
-        let symbol = job.isSingleFile == true ? "film" : (job.volumeName != nil ? "sdcard" : job.direction.symbol)
+        let symbol = job.includeFiles != nil ? "square.stack.3d.up" : job.isSingleFile == true ? "film" : (job.volumeName != nil ? "sdcard" : job.direction.symbol)
         let icon = iconTile(symbol, tint: job.status == .running ? Theme.accent : .secondaryLabelColor)
 
         let src = makeLabel(job.sourceLabel)
@@ -591,8 +678,9 @@ final class JobRowView: ThemedBox, NSDraggingSource {
         case .paused:
             info = caption(L("已暂停 · 继续时已传完的文件会自动跳过", "Paused · finished files are skipped when you resume"))
         case .queued:
-            let pos = (engine.jobs.filter { $0.status == .queued }.firstIndex { $0.id == job.id } ?? 0) + 1
-            info = caption(L("排在第 \(pos) 个 · 拖动卡片可调整顺序", "#\(pos) in line · drag to reorder"))
+            let l = caption(Self.posString(queuePosition ?? 1))
+            posLabel = l
+            info = l
         case .canceled:
             info = caption(L("已取消", "Canceled"))
         }
@@ -621,6 +709,7 @@ final class JobRowView: ThemedBox, NSDraggingSource {
     required init?(coder: NSCoder) { fatalError() }
 
     private var canDrag: Bool { !job.status.isFinal && job.status != .running }
+    var isFinalRow: Bool { job.status.isFinal }
 
     private func statusPill(_ job: TransferJob, _ engine: QueueEngine) -> NSView {
         switch job.status {

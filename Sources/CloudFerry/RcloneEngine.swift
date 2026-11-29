@@ -1,4 +1,5 @@
 import Foundation
+import AppKit
 
 enum RcloneError: LocalizedError {
     case notFound
@@ -236,6 +237,31 @@ final class RcloneDaemon {
 }
 
 // MARK: - App paths
+
+/// 单实例锁（见 main.swift）
+enum SingleInstance {
+    nonisolated(unsafe) private static var fd: Int32 = -1
+    static let showNotification = Notification.Name("com.cloudferry.app.showMainWindow")
+
+    static func acquire() -> Bool {
+        let path = AppPaths.supportDir.appendingPathComponent(".instance.lock").path
+        let f = open(path, O_CREAT | O_RDWR, 0o600)
+        guard f >= 0 else { return true }          // 锁文件打不开就不拦（宁可多开也别打不开）
+        if flock(f, LOCK_EX | LOCK_NB) != 0 { close(f); return false }
+        fd = f                                     // 整个进程生命周期都持有，不关闭
+        return true
+    }
+
+    /// 已经有一个在跑：把它的主窗口叫出来
+    static func wakeRunningCopy() {
+        DistributedNotificationCenter.default().postNotificationName(showNotification, object: nil, userInfo: nil, deliverImmediately: true)
+        let me = ProcessInfo.processInfo.processIdentifier
+        if let bid = Bundle.main.bundleIdentifier,
+           let other = NSRunningApplication.runningApplications(withBundleIdentifier: bid).first(where: { $0.processIdentifier != me && !$0.isTerminated }) {
+            other.activate()
+        }
+    }
+}
 
 enum AppPaths {
     static var supportDir: URL {

@@ -23,13 +23,13 @@ final class RemotesVC: NSViewController, Refreshable {
         add(bannerBox)
         listBox.orientation = .vertical; listBox.alignment = .leading; listBox.spacing = 14
         add(listBox)
-        engine.objectWillChange.receive(on: RunLoop.main).sink { [weak self] in self?.rebuildList() }.store(in: &cancellables)
+        engine.uiChange.sink { [weak self] in self?.rebuildList() }.store(in: &cancellables)
         rebuildList()
         if ProcessInfo.processInfo.environment["CLOUDFERRY_OPENADD"] != nil {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in self?.openAdd() }
         }
     }
-    func refreshOnShow() { Task { await engine.refreshRemotes() }; rebuildList() }
+    func refreshOnShow() { Task { await engine.refreshRemotes() }; lastListSig = ""; rebuildList() }
     private func add(_ v: NSView) { content.addArrangedSubview(v); pinWidth(v, to: content) }
 
     private func buildHeader() {
@@ -57,7 +57,14 @@ final class RemotesVC: NSViewController, Refreshable {
 
     private func openClientSetup(_ name: String?) { presentAsModalWindow(ClientSetupVC(engine: engine, preselect: name)) }
 
+    private var lastListSig = ""
     private func rebuildList() {
+        // 只在这一页显示着、且网盘列表/容量/默认目的地真的变了时才重建（以前传输时每秒重建好几次）
+        guard isViewLoaded, view.window != nil else { return }
+        let sig = String(describing: engine.remotes) + "|" + (engine.defaultDestRemote ?? "") + "|"
+            + engine.quotas.sorted { $0.key < $1.key }.map { "\($0.key)=\(String(describing: $0.value))" }.joined(separator: ",")
+        guard sig != lastListSig else { return }
+        lastListSig = sig
         rebuildBanner()
         listBox.arrangedSubviews.forEach { $0.removeFromSuperview() }
         if engine.remotes.isEmpty {
@@ -267,7 +274,7 @@ final class AddRemoteVC: NSViewController {
         close.onAction { [weak self] in self.map { $0.dismiss($0) } }
         add(hstack([flexibleSpacer(), close]))
 
-        engine.objectWillChange.receive(on: RunLoop.main).sink { [weak self] in self?.syncConnectingUI() }.store(in: &cancellables)
+        engine.uiChange.sink { [weak self] in self?.syncConnectingUI() }.store(in: &cancellables)
         updateFieldEnabled()
         syncConnectingUI()
     }

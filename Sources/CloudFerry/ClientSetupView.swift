@@ -230,7 +230,7 @@ final class ClientSetupVC: NSViewController, NSTextFieldDelegate {
         close.keyEquivalent = "\u{1b}"
         add(hstack([flexibleSpacer(), close]))
 
-        engine.objectWillChange.receive(on: RunLoop.main).sink { [weak self] in
+        engine.uiChange.sink { [weak self] in
             DispatchQueue.main.async { self?.syncBusy() }
         }.store(in: &cancellables)
         updateCurrentLabel()

@@ -44,6 +44,34 @@ enum AppInfo {
 
 @MainActor
 final class QueueEngine: ObservableObject {
+    // MARK: 界面刷新节拍
+    /// 一次进度轮询会改十几个 @Published 属性，每改一个就发一次 objectWillChange；以前每个页面都直接订阅它，
+    /// 队列一长（几百个任务）主线程就被重复重建界面占满 → 卡死。界面统一订阅 uiChange：
+    /// 合并成最多每 0.25 秒一次，并且总在数据改完之后才通知。只在默认 RunLoop 模式下触发，
+    /// 所以菜单/弹出框打开时不会在底下重建界面（和以前 receive(on: RunLoop.main) 的行为一致）。
+    private let uiSubject = PassthroughSubject<Void, Never>()
+    private var uiHook: AnyCancellable?
+    private var uiPending = false
+    private var uiLastFire: TimeInterval = 0
+    var uiChange: AnyPublisher<Void, Never> {
+        if uiHook == nil { uiHook = objectWillChange.sink { [weak self] _ in self?.scheduleUIChange() } }
+        return uiSubject.eraseToAnyPublisher()
+    }
+    private func scheduleUIChange() {
+        guard !uiPending else { return }
+        uiPending = true
+        let wait = max(0, 0.25 - (ProcessInfo.processInfo.systemUptime - uiLastFire))
+        let t = Timer(timeInterval: wait, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.uiPending = false
+                self.uiLastFire = ProcessInfo.processInfo.systemUptime
+                self.uiSubject.send()
+            }
+        }
+        RunLoop.main.add(t, forMode: .default)
+    }
+
     // 引擎状态
     @Published var status: String = L("未启动", "Not started")
     @Published var ready: Bool = false
@@ -554,6 +582,7 @@ final class QueueEngine: ObservableObject {
         }
         if added > 0 {
             addLog(.info, L("已加入 \(added) 个上传任务到队列", "Queued \(added) upload task(s)"))
+            coalesceQueuedFileJobs()
             if !renamed.isEmpty {
                 addLog(.info, L("储存卡备份到：", "Card backup folder: ") + Array(Set(renamed)).sorted().joined(separator: ", ")
                        + L("（按卡名+日期命名，防止不同卡的同名照片互相覆盖）", " (named by card + date so same-named photos from different cards never overwrite each other)"))
@@ -570,7 +599,103 @@ final class QueueEngine: ObservableObject {
         job.isSingleFile = isSingleFile
         jobs.append(job)
         addLog(.info, L("已加入任务：", "Queued: ") + "\(sourceLabel) → \(destFs)")
+        if isSingleFile == true { coalesceQueuedFileJobsSoon() }
         scheduleSave()
+    }
+
+    // MARK: 合并单文件任务
+
+    private var coalesceTask: Task<Void, Never>?
+    /// 浏览页一次下载多个文件时会连续调用 addJob：等这一批加完再合并一次
+    private func coalesceQueuedFileJobsSoon() {
+        coalesceTask?.cancel()
+        coalesceTask = Task { [weak self] in
+            await Task.yield()
+            guard !Task.isCancelled else { return }
+            self?.coalesceQueuedFileJobs()
+        }
+    }
+
+    /// 任务里要传的「文件夹 + 文件名清单」：单文件任务 = (父文件夹, [文件名])；已合并的任务 = (来源文件夹, 清单)
+    private static func fileSet(of j: TransferJob) -> (String, [String])? {
+        if let names = j.includeFiles { return (j.sourceFs, names) }
+        guard j.isSingleFile == true else { return nil }
+        let (dir, name) = splitParent(j.sourceFs)
+        return name.isEmpty ? nil : (dir, [name])
+    }
+
+    /// 文件夹在界面上显示的名字（本地路径取最后一级；网盘路径取最后一级，根目录显示网盘名）
+    static func displayDirName(_ fs: String) -> String {
+        if fs.hasPrefix("/") { return (fs as NSString).lastPathComponent }
+        guard let c = fs.firstIndex(of: ":") else { return fs }
+        let path = fs[fs.index(after: c)...].trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        if path.isEmpty { return String(fs[..<c].split(separator: ",").first ?? Substring(fs[..<c])) }
+        return (path as NSString).lastPathComponent
+    }
+
+    static func mergedLabel(dir: String, count: Int) -> String {
+        L("\(displayDirName(dir)) 里的 \(count) 个文件", "\(count) files in \(displayDirName(dir))")
+    }
+
+    /// 把排队中的、来自同一个文件夹、去同一个目的地的单文件任务合并成一个任务。
+    /// 以前拖入一整个文件夹里挑出的几百个文件 = 几百个任务，只能一个一个串行传，而且队列界面会卡死；
+    /// 合并后 rclone 按设置里的并行数同时传，网盘上的结果完全一样（同样的文件进同样的文件夹）。
+    /// 只动「排队中」的任务：正在传、已暂停、已完成、失败的都不碰。
+    @discardableResult
+    func coalesceQueuedFileJobs() -> Int {
+        var out: [TransferJob] = []
+        var hostIndex: [String: Int] = [:]
+        var hostNames: [Int: Set<String>] = [:]
+        var merged = 0
+        for j in jobs {
+            guard j.status == .queued, j.jobid == nil,
+                  j.direction == .upload || j.direction == .download,
+                  j.direction == .upload ? j.sourceIsLocal : (!j.sourceIsLocal && j.destIsLocal),
+                  let (dir, names) = Self.fileSet(of: j) else { out.append(j); continue }
+            let key = [j.direction.rawValue, dir, j.destFs, j.volumeUUID ?? "", j.presetName].joined(separator: "\u{1}")
+            guard let hi = hostIndex[key] else {
+                hostIndex[key] = out.count
+                hostNames[out.count] = Set(names)
+                out.append(j)
+                continue
+            }
+            var host = out[hi]
+            if host.includeFiles == nil {
+                // 第一次合并：把这个单文件任务改成「文件夹 + 清单」任务（保留它的 id 和排队位置）
+                host.includeFiles = Self.fileSet(of: host)?.1 ?? []
+                host.sourceFs = dir
+                host.isSingleFile = false
+            }
+            var seen = hostNames[hi] ?? []
+            for n in names where !seen.contains(n) { host.includeFiles?.append(n); seen.insert(n) }
+            hostNames[hi] = seen
+            out[hi] = host
+            merged += 1
+        }
+        guard merged > 0 else { return 0 }
+        let hosts = hostIndex.values.filter { out[$0].includeFiles != nil }
+        for i in hosts {
+            out[i].sourceLabel = Self.mergedLabel(dir: out[i].sourceFs, count: out[i].includeFiles?.count ?? 0)
+        }
+        jobs = out
+        addLog(.info, L("已把同一文件夹里的 \(merged) 个单文件任务并入 \(hosts.count) 个任务：这些文件会一起并行传，不用一个一个排队",
+                        "Folded \(merged) single-file task(s) from the same folder into \(hosts.count) task(s), so those files upload in parallel instead of one at a time"))
+        scheduleSave()
+        return merged
+    }
+
+    /// 写出「只传这些文件」清单（rclone --files-from-raw；每行一个相对于来源文件夹的文件名）
+    func writeFileList(for job: TransferJob, names: [String]) -> URL? {
+        let dir = AppPaths.supportDir.appendingPathComponent("filelists", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let url = dir.appendingPathComponent(job.id.uuidString + ".txt")
+        let text = names.joined(separator: "\n") + "\n"
+        do { try text.write(to: url, atomically: true, encoding: .utf8); return url } catch { return nil }
+    }
+
+    /// 系统垃圾文件名（合并任务用文件清单，rclone 不允许清单和排除规则同时用，所以在这里先剔掉）
+    static func isJunkName(_ n: String) -> Bool {
+        n == ".DS_Store" || n.hasPrefix("._") || n == ".apdisk" || n == "Thumbs.db" || n == "desktop.ini"
     }
 
     /// 从历史记录再传一次（同样的来源和目的地；已传过的文件会被自动跳过）
@@ -579,6 +704,7 @@ final class QueueEngine: ObservableObject {
                             destLabel: old.destLabel, direction: old.direction,
                             presetName: selectedPresetName, settings: settings)
         j.isSingleFile = old.isSingleFile; j.volumeName = old.volumeName; j.volumeUUID = old.volumeUUID
+        j.includeFiles = old.includeFiles
         jobs.append(j)
         addLog(.info, L("已重新加入队列：", "Re-queued: ") + old.sourceLabel)
         scheduleSave()
@@ -831,6 +957,31 @@ final class QueueEngine: ObservableObject {
             body["srcRemote"] = name
             body["dstFs"] = fsWithBackendParams(job.destFs, settings: job.settings)
             body["dstRemote"] = name
+        } else if let all = job.includeFiles {
+            // 同一个文件夹里的多个文件：只传清单里的文件，rclone 按并行数同时传
+            var names = job.settings.excludeSystemJunk ? all.filter { !Self.isJunkName($0) } : all
+            if job.sourceIsLocal {
+                let present = names.filter { FileManager.default.fileExists(atPath: (job.sourceFs as NSString).appendingPathComponent($0)) }
+                if present.count < names.count {
+                    addLog(.warn, L("「\(job.sourceLabel)」里有 \(names.count - present.count) 个文件已经找不到，跳过", "\(names.count - present.count) file(s) in “\(job.sourceLabel)” no longer exist; skipping them"))
+                }
+                names = present
+            }
+            guard !names.isEmpty, let list = writeFileList(for: job, names: names) else {
+                job.status = .failed
+                job.finishedAt = Date()
+                job.error = L("找不到要传的文件（储存卡/硬盘可能已拔出，或文件已被移走）。插回后点「重试」。", "None of the files could be found (card/drive unplugged, or files moved). Reconnect and click Retry.")
+                commit(job); recordHistory(job)
+                addLog(.error, "✗ " + (job.error ?? ""))
+                scheduleSave()
+                return
+            }
+            endpoint = "sync/copy"
+            body["srcFs"] = fsWithBackendParams(job.sourceFs, settings: job.settings)
+            body["dstFs"] = fsWithBackendParams(job.destFs, settings: job.settings)
+            body["createEmptySrcDirs"] = false
+            // 注意：rclone 不允许 FilesFromRaw 和其他过滤规则同时用（已实测），垃圾文件已在上面剔掉
+            body["_filter"] = ["FilesFromRaw": [list.path]]
         } else {
             endpoint = "sync/copy"
             body["srcFs"] = fsWithBackendParams(job.sourceFs, settings: job.settings)
@@ -1673,7 +1824,12 @@ final class QueueEngine: ObservableObject {
         addLog(.info, (automatic ? L("自动校验：", "Auto-verify: ") : L("开始校验：", "Verifying: ")) + job.sourceLabel + "（\(mode)）")
         var args = ["check", job.sourceFs, job.destFs, "--one-way", "--config", configPath, "--checkers", "16"]
         if !full { args.append("--size-only") }
-        if job.isSingleFile != true { for r in excludeRules(job.settings) { args += ["--exclude", r] } }
+        if let names = job.includeFiles {
+            let keep = job.settings.excludeSystemJunk ? names.filter { !Self.isJunkName($0) } : names
+            if let list = writeFileList(for: job, names: keep) { args += ["--files-from-raw", list.path] }
+        } else if job.isSingleFile != true {
+            for r in excludeRules(job.settings) { args += ["--exclude", r] }
+        }
         let label = job.sourceLabel
         let isUpload = job.direction == .upload
         Task.detached { [weak self] in
@@ -1787,6 +1943,8 @@ final class QueueEngine: ObservableObject {
             if c.status == .running { c.status = .queued; c.jobid = nil }
             return c
         }
+        // 旧版本留下的几百个单文件任务：合并成按文件夹的任务（并行传，队列也不会卡）
+        coalesceQueuedFileJobs()
     }
 
     // MARK: - 数字解析

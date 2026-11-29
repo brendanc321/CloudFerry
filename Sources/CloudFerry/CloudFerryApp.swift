@@ -85,6 +85,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NotificationCenter.default.addObserver(forName: .cfShowMainWindow, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.showMainWindow() }
         }
+        // 用户又打开了一次 CloudFerry（被单实例锁拦下）：把这边的窗口叫出来
+        DistributedNotificationCenter.default().addObserver(forName: SingleInstance.showNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.showMainWindow() }
+        }
         didLaunch = true
         Task {
             await engine.bootstrap()
@@ -216,6 +220,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             for s in list {
                 rootSplit?.selectSection(s)
                 try? await Task.sleep(nanoseconds: 1_200_000_000)
+                // 调试：CLOUDFERRY_SNAPSHOT_SCROLL=0…1 把页面滚到某个位置再拍（1 = 最底部）
+                if let f = ProcessInfo.processInfo.environment["CLOUDFERRY_SNAPSHOT_SCROLL"].flatMap(Double.init),
+                   let sv = rootSplit?.currentVC?.view as? NSScrollView, let doc = sv.documentView {
+                    doc.layoutSubtreeIfNeeded()
+                    let maxY = max(0, doc.bounds.height - sv.contentView.bounds.height)
+                    sv.contentView.scroll(to: NSPoint(x: 0, y: doc.isFlipped ? maxY * f : maxY * (1 - f)))
+                    sv.reflectScrolledClipView(sv.contentView)
+                    try? await Task.sleep(nanoseconds: 400_000_000)
+                }
                 guard let v = windowController.window?.contentView else { continue }
                 v.layoutSubtreeIfNeeded()
                 if let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds),
@@ -269,7 +282,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         item.button?.toolTip = "CloudFerry"
         statusItem = item
         rebuildStatusMenu()
-        engine.objectWillChange.receive(on: RunLoop.main).sink { [weak self] in self?.updateStatusItem() }.store(in: &cancellables)
+        engine.uiChange.sink { [weak self] in self?.updateStatusItem() }.store(in: &cancellables)
     }
 
     private func menuItem(_ title: String, _ symbol: String, _ action: Selector, key: String = "") -> NSMenuItem {
@@ -678,7 +691,7 @@ final class SidebarVC: NSViewController {
             footer.bottomAnchor.constraint(equalTo: panel.bottomAnchor, constant: -14),
         ])
 
-        engine.objectWillChange.receive(on: RunLoop.main).sink { [weak self] in self?.updateStatus() }.store(in: &cancellables)
+        engine.uiChange.sink { [weak self] in self?.updateStatus() }.store(in: &cancellables)
         NotificationCenter.default.addObserver(forName: .cfThemeChanged, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.updateThemeButton() }
         }

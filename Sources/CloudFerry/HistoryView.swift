@@ -100,8 +100,8 @@ final class HistoryVC: NSViewController, Refreshable, NSTableViewDataSource, NST
         tableCard.setContentHuggingPriority(.defaultLow, for: .vertical)
         scroll.setContentHuggingPriority(.defaultLow, for: .vertical)
 
-        engine.objectWillChange.receive(on: RunLoop.main).sink { [weak self] in
-            guard let self else { return }
+        engine.uiChange.sink { [weak self] in
+            guard let self, self.view.window != nil else { return }
             let sig = "\(self.engine.history.count)|\(self.engine.history.first?.id.uuidString ?? "")|\(self.engine.history.filter { $0.verified }.count)|\(self.engine.verifyingJobs.count)"
             if sig != self.lastSig { self.lastSig = sig; self.reload() }
         }.store(in: &cancellables)

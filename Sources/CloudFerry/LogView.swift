@@ -67,7 +67,7 @@ final class LogVC: NSViewController, Refreshable {
     override func viewDidLoad() {
         super.viewDidLoad()
         configure(eventView); configure(rcloneView)
-        engine.objectWillChange.receive(on: RunLoop.main).sink { [weak self] in self?.refreshEvents() }.store(in: &cancellables)
+        engine.uiChange.sink { [weak self] in self?.refreshEvents() }.store(in: &cancellables)
         refreshEvents(); refreshRcloneTail()
     }
 
@@ -88,7 +88,13 @@ final class LogVC: NSViewController, Refreshable {
         tv.textContainerInset = NSSize(width: 6, height: 6)
     }
 
+    private var lastEventsSig = ""
     private func refreshEvents() {
+        // 日志页不在屏幕上就不重排 800 行富文本；内容没变也不重排
+        guard isViewLoaded, view.window != nil else { return }
+        let sig = "\(engine.log.count)|\(engine.log.last?.time.timeIntervalSince1970 ?? 0)|\(errorsOnly)"
+        guard sig != lastEventsSig else { return }
+        lastEventsSig = sig
         let entries = engine.log.filter { !errorsOnly || $0.level == .error || $0.level == .warn }
         let out = NSMutableAttributedString()
         for e in entries.suffix(800) {

@@ -351,6 +351,9 @@ struct TransferJob: Identifiable, Codable, Equatable {
     var activeSeconds: Double? = nil     // 实际传输用时（不含排队）
     var autoRetries: Int? = nil          // 已自动重试次数
     var verifyNote: String? = nil        // 校验结果说明
+    /// 同一个文件夹里一次拖入的多个文件：合并成一个任务，只传这些文件（rclone --files-from-raw），可以并行传。
+    /// 以前每个文件一个任务，只能一个一个排队传，几百个文件时界面也会卡。
+    var includeFiles: [String]? = nil
 
     /// stats 分组名
     var group: String { "cf-" + id.uuidString.prefix(8).lowercased() }
