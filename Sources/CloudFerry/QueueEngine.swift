@@ -13,6 +13,13 @@ struct PersistState: Codable {
     // v1.1（可选字段，兼容旧版）
     var dailyCapUntil: Date? = nil
     var dailyUploads: [String: Int64]? = nil
+    // v1.4
+    var globalPaused: Bool? = nil
+    var pausedUntil: Date? = nil
+    var speedLimitMBps: Double? = nil
+    var storageFullSince: Date? = nil
+    // v1.4: rolling-24 h cap meter per remote, per-remote cap pauses, last run summary (QueueLive.swift)
+    var live: LivePersist? = nil
 }
 
 struct LogEntry: Identifiable {
@@ -87,28 +94,28 @@ final class QueueEngine: ObservableObject {
 
     // App 行为偏好（存 UserDefaults，可在设置里开关）
     @Published var autoDetectVolumes: Bool = QueueEngine.pref("cf.autoDetect", true) {
-        didSet { UserDefaults.standard.set(autoDetectVolumes, forKey: "cf.autoDetect"); if !autoDetectVolumes { newlyMounted = nil } }
+        didSet { Prefs.set(autoDetectVolumes, forKey: "cf.autoDetect"); if !autoDetectVolumes { newlyMounted = nil } }
     }
     @Published var keepAwakeEnabled: Bool = QueueEngine.pref("cf.keepAwake", true) {
-        didSet { UserDefaults.standard.set(keepAwakeEnabled, forKey: "cf.keepAwake"); updateKeepAwake() }
+        didSet { Prefs.set(keepAwakeEnabled, forKey: "cf.keepAwake"); updateKeepAwake() }
     }
     @Published var notificationsEnabled: Bool = QueueEngine.pref("cf.notify", true) {
-        didSet { UserDefaults.standard.set(notificationsEnabled, forKey: "cf.notify") }
+        didSet { Prefs.set(notificationsEnabled, forKey: "cf.notify") }
     }
     /// 储存卡备份到「卡名_日期」文件夹（防止不同卡里的同名照片 IMG_0001 互相覆盖）
     @Published var datedCardFolders: Bool = QueueEngine.pref("cf.datedCardFolders", true) {
-        didSet { UserDefaults.standard.set(datedCardFolders, forKey: "cf.datedCardFolders") }
+        didSet { Prefs.set(datedCardFolders, forKey: "cf.datedCardFolders") }
     }
     /// 上传完成后自动核对一遍（只比对文件清单和大小，很快）
     @Published var autoVerify: Bool = QueueEngine.pref("cf.autoVerify", true) {
-        didSet { UserDefaults.standard.set(autoVerify, forKey: "cf.autoVerify") }
+        didSet { Prefs.set(autoVerify, forKey: "cf.autoVerify") }
     }
     /// 网络等临时错误自动重试（2 分钟、10 分钟、30 分钟后各一次）
     @Published var autoRetryEnabled: Bool = QueueEngine.pref("cf.autoRetry", true) {
-        didSet { UserDefaults.standard.set(autoRetryEnabled, forKey: "cf.autoRetry") }
+        didSet { Prefs.set(autoRetryEnabled, forKey: "cf.autoRetry") }
     }
     private static func pref(_ key: String, _ def: Bool) -> Bool {
-        (UserDefaults.standard.object(forKey: key) as? Bool) ?? def
+        (Prefs.object(forKey: key) as? Bool) ?? def
     }
 
     private(set) var configPath: String? = nil
@@ -134,23 +141,40 @@ final class QueueEngine: ObservableObject {
     @Published var recentDone: [DoneFile] = []
     @Published var liveElapsed: Double = 0
     private var pollCount = 0
-    /// 每天上传到 Google Drive 的字节数（yyyy-MM-dd → bytes），用于显示「今日已用 / 750GB」
-    @Published var dailyUploads: [String: Int64] = [:]
+    // v1.4 live state (QueueLive.swift): bytes written per remote in hourly buckets (rolling-24 h daily-cap meter),
+    // daily-cap pauses per remote, the last run's summary, and what the user has already seen.
+    @Published var capUsage: [String: [String: Int64]] = [:]
+    @Published var capPausedUntil: [String: Date] = [:]
+    @Published var lastRun: RunSummary? = nil
+    @Published var lastRunDismissed = false
+    @Published var failuresSeenAt: Date? = nil
+    @Published var summarySeenAt: Date? = nil
+    var live = LiveTracker()
     private func recordSample(_ speed: Double) {
         speedHistory.append(speed)
         if speedHistory.count > 300 { speedHistory.removeFirst(speedHistory.count - 300) }
         if speed > peakSpeed { peakSpeed = speed }
+        noteSpeedSample()   // run-scoped avg / peak (QueueLive.swift)
     }
 
     // 默认目的地（新任务预填）
     @Published var defaultDestRemote: String? = nil
     @Published var defaultDestPath: String = "CloudFerry-Backup"
 
-    // 触发 Google 每日上限后，队列暂停到此时间（账号级，避免多卡反复撞墙被封）
-    @Published var dailyCapUntil: Date? = nil
+    // Daily-cap pause: now per remote (capPausedUntil); `dailyCapUntil` is a computed view in QueueLive.swift.
+
+    // v1.4 job safety (see JobSafety.swift / Bandwidth.swift)
+    let runtime = JobRuntime()
+    /// "Pause for 1 hour" / "Pause until 23:00": the queue resumes by itself at this time.
+    @Published var pausedUntil: Date? = nil
+    /// Speed menu cap in decimal MB/s (nil = full speed / Settings timetable).
+    @Published var speedLimitMBps: Double? = nil
+    /// Cloud storage full: account-level stop (like the daily cap) until the user resumes.
+    @Published var storageFullSince: Date? = nil
 
     private var daemon: RcloneDaemon?
     var client: RCClient? { daemon?.client }
+    var engineAlive: Bool { daemon?.isRunning ?? false }   // v1.4: checks wait for a restarted engine instead of failing
     private var runLoopTask: Task<Void, Never>?
     private var sleepAssertion: NSObjectProtocol?
     private var saveThrottle: Task<Void, Never>?
@@ -168,7 +192,6 @@ final class QueueEngine: ObservableObject {
     var activeJob: TransferJob? { jobs.first { $0.status == .running } }
     var queuedCount: Int { jobs.filter { $0.status == .queued }.count }
     var pendingBytes: Int64 { jobs.filter { !$0.status.isTerminal }.reduce(0) { $0 + max($1.totalBytes - $1.bytes, 0) } }
-    var todayUploaded: Int64 { dailyUploads[Self.dayKey(Date())] ?? 0 }
 
     private static let dayFormatter: DateFormatter = {
         let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"; f.locale = Locale(identifier: "en_US_POSIX"); return f
@@ -201,13 +224,14 @@ final class QueueEngine: ObservableObject {
         let cfg = RcloneLocator.configFilePath(rclonePath: path)
         configPath = cfg
         addLog(.info, L("配置文件：", "Config file: ") + cfg)
-        let orphans = RcloneDaemon.killOrphans()
+        let orphans = RcloneDaemon.killOrphans(configPath: cfg)
         if orphans > 0 {
             addLog(.warn, L("已清理 \(orphans) 个上次遗留的后台进程（防止和新任务重复上传）",
                             "Cleaned up \(orphans) leftover engine process(es) from a previous run (prevents duplicate uploads)"))
         }
         status = L("正在启动后台服务…", "Starting engine…")
         let d = RcloneDaemon(rclonePath: path, configPath: cfg)
+        d.extraArgs = daemonExtraArgs()
         do {
             try await d.start()
             self.daemon = d
@@ -226,6 +250,14 @@ final class QueueEngine: ObservableObject {
                 startRunLoop()
             }
             startVolumeWatch()
+            if ProcessInfo.processInfo.environment["CLOUDFERRY_DEMO"] == nil {
+                startNetworkMonitor()
+                applyBandwidthIfNeeded(force: true)
+                resumePendingVerifies()   // checks interrupted by a quit / crash, or waiting for a card
+            }
+            if let r = ProcessInfo.processInfo.environment["CLOUDFERRY_SELFTEST_LIVE"] {
+                await runLiveSelfTest(remote: r)   // exits the process
+            }
             if ProcessInfo.processInfo.environment["CLOUDFERRY_SELFTEST"] != nil {
                 await runSelfTest()
             }
@@ -339,7 +371,9 @@ final class QueueEngine: ObservableObject {
         recentDone = done
         liveElapsed = 2_741
         sessionBytes = 97_300_000_000
-        dailyUploads[Self.dayKey(now)] = 312_000_000_000
+        addCapUsage(remote: r, bytes: 312_000_000_000, at: now.addingTimeInterval(-3 * 3600))
+        applyDemoVariant()
+        if ProcessInfo.processInfo.environment["CLOUDFERRY_DEMO_JOBS"] != nil { injectJobsDemo() }   // v1.4 states for snapshots
     }
 
     // MARK: - 日志
@@ -390,6 +424,8 @@ final class QueueEngine: ObservableObject {
     private func runSelfTest() async {
         func err(_ s: String) { FileHandle.standardError.write(Data(s.utf8)) }
         func finishTest(_ code: Int32) -> Never { shutdown(); exit(code) }
+        // v1.4 two-run persistence test (paused queue / speed cap / pending check survive a relaunch)
+        if let m = ProcessInfo.processInfo.environment["CLOUDFERRY_SELFTEST_JOBS"], m.hasPrefix("persist") || m == "legacy" { await runJobsPersistTest(m, err: err); finishTest(0) }
         let fm = FileManager.default
         let base = AppPaths.supportDir.appendingPathComponent("selftest")
         let src = base.appendingPathComponent("card")
@@ -462,6 +498,10 @@ final class QueueEngine: ObservableObject {
             await runSwapSelfTest(err: err)
         }
 
+        // Optional: onboarding / Google connection tests (diagnosis mapping, fake rclone sign-ins, Downloads watcher).
+        // No network, no OAuth; the sign-in tests only run against a temporary RCLONE_CONFIG.
+        await runOnboardingSelfTests(env: env, err: err)
+
         // 可选：浏览页后台测试（移动 / 重命名 / 在线读取 / 取到本机）——只对临时配置里的 alias 假网盘
         if let r = env["CLOUDFERRY_SELFTEST_BROWSE"], let cfg = env["RCLONE_CONFIG"], cfg == configPath,
            !cfg.hasPrefix(NSHomeDirectory() + "/.config"), remote(named: r)?.type == "alias" {
@@ -486,6 +526,15 @@ final class QueueEngine: ObservableObject {
             }
             for v in externalVolumes { err("CARD volume=\(v.name) uuid=\(v.uuid ?? "-") last=\(lastBackup(of: v)?.destFs ?? "none")\n") }
         }
+        // v1.4 job-safety tests (fake local data only): races, verify, bandwidth, error classes, settings, cards
+        if env["CLOUDFERRY_SELFTEST_JOBS"] != nil { await runJobsSelfTest(err: err) }
+
+        // Optional: card ingest (naming templates, Card 2 collisions, partial selections, a real local→local backup
+        // through the import sheet) — only against a temp rclone config with local fake remotes
+        if env["CLOUDFERRY_SELFTEST_INGEST"] != nil, let cfg = env["RCLONE_CONFIG"], cfg == configPath,
+           !cfg.hasPrefix(NSHomeDirectory() + "/.config") {
+            await runIngestSelfTest(err: err)
+        }
         finishTest(0)
     }
 
@@ -493,6 +542,7 @@ final class QueueEngine: ObservableObject {
         runLoopTask?.cancel()
         if let a = sleepAssertion { ProcessInfo.processInfo.endActivity(a); sleepAssertion = nil }
         for j in jobs where j.status == .running { accumulateActiveTime(j.id) }
+        if let p = connectProcess, p.isRunning { p.terminate() }   // a waiting sign-in would keep port 53682
         daemon?.stop()
         save(immediate: true)
         saveHistory()
@@ -534,7 +584,7 @@ final class QueueEngine: ObservableObject {
     }
 
     func remote(named name: String) -> Remote? { remotes.first { $0.name == name } }
-    private func remoteName(of fs: String) -> String? {
+    func remoteName(of fs: String) -> String? {
         guard !fs.hasPrefix("/"), let c = fs.firstIndex(of: ":") else { return nil }
         // 去掉连接参数：gdrive,shared_with_me=true: → gdrive
         return String(fs[..<c].split(separator: ",", maxSplits: 1).first ?? "")
@@ -544,7 +594,8 @@ final class QueueEngine: ObservableObject {
     // MARK: - 添加任务
 
     /// 从拖入的 URL 创建上传任务（仅保存路径，不拷贝、不遍历，故不卡）
-    func addUploadJobs(sources: [URL], destRemote: String, destPath: String) {
+    func addUploadJobs(sources: [URL], destRemote: String, destPath: String,
+                       settings override: TransferSettings? = nil, presetName: String? = nil) {
         let base = destPath.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
         var added = 0
         var renamed: [String] = []
@@ -574,9 +625,10 @@ final class QueueEngine: ObservableObject {
             var job = TransferJob(
                 sourceFs: url.path, sourceLabel: label,
                 destFs: "\(destRemote):" + destDir, destLabel: "\(destRemote): \(destDir)",
-                direction: .upload, presetName: selectedPresetName, settings: settings)
+                direction: .upload, presetName: presetName ?? selectedPresetName, settings: override ?? settings)
             job.isSingleFile = single
-            if onCard { job.volumeName = vol?.name; job.volumeUUID = vol?.uuid }
+            if onCard, let v = vol { bindCard(&job, volume: v) }
+            job.presetID = selectedPresetID
             jobs.append(job)
             added += 1
         }
@@ -592,11 +644,16 @@ final class QueueEngine: ObservableObject {
     }
 
     func addJob(sourceFs: String, sourceLabel: String, destFs: String, destLabel: String,
-                direction: TransferDirection, isSingleFile: Bool? = nil) {
+                direction: TransferDirection, isSingleFile: Bool? = nil,
+                settings override: TransferSettings? = nil, presetName: String? = nil) {
         var job = TransferJob(sourceFs: sourceFs, sourceLabel: sourceLabel,
                               destFs: destFs, destLabel: destLabel,
-                              direction: direction, presetName: selectedPresetName, settings: settings)
+                              direction: direction, presetName: presetName ?? selectedPresetName, settings: override ?? settings)
         job.isSingleFile = isSingleFile
+        job.presetID = selectedPresetID
+        // v1.4: a source on a card / SSD (New Task sheet) is tied to that card like a drag & drop backup
+        if job.sourceIsLocal, direction == .upload || direction == .local,
+           let v = SourceVolume.of(URL(fileURLWithPath: sourceFs)) { bindCard(&job, volume: v) }
         jobs.append(job)
         addLog(.info, L("已加入任务：", "Queued: ") + "\(sourceLabel) → \(destFs)")
         if isSingleFile == true { coalesceQueuedFileJobsSoon() }
@@ -694,9 +751,7 @@ final class QueueEngine: ObservableObject {
     }
 
     /// 系统垃圾文件名（合并任务用文件清单，rclone 不允许清单和排除规则同时用，所以在这里先剔掉）
-    static func isJunkName(_ n: String) -> Bool {
-        n == ".DS_Store" || n.hasPrefix("._") || n == ".apdisk" || n == "Thumbs.db" || n == "desktop.ini"
-    }
+    static func isJunkName(_ n: String) -> Bool { JunkFiles.isJunkPath(n) }
 
     /// 从历史记录再传一次（同样的来源和目的地；已传过的文件会被自动跳过）
     func rerun(_ old: TransferJob) {
@@ -705,6 +760,10 @@ final class QueueEngine: ObservableObject {
                             presetName: selectedPresetName, settings: settings)
         j.isSingleFile = old.isSingleFile; j.volumeName = old.volumeName; j.volumeUUID = old.volumeUUID
         j.includeFiles = old.includeFiles
+        j.volumeTotal = old.volumeTotal; j.volumeRoot = old.volumeRoot ?? Self.cardRoot(of: old); j.volumeLastSeen = old.volumeLastSeen
+        j.presetID = selectedPresetID
+        j.shootDate = old.shootDate; j.project = old.project; j.shoot = old.shoot; j.camera = old.camera
+        j.cardFolder = old.cardFolder; j.wholeCard = old.wholeCard
         jobs.append(j)
         addLog(.info, L("已重新加入队列：", "Re-queued: ") + old.sourceLabel)
         scheduleSave()
@@ -755,9 +814,9 @@ final class QueueEngine: ObservableObject {
         return (head + String(path[..<slash]), String(path[path.index(after: slash)...]))
     }
 
-    /// 这张卡（按 UUID，没有则按卷名）最近一次成功上传的记录
+    /// 这张卡（按 UUID，没有则按卷名）最近一次成功的整卡上传（只备份了一部分的不算，见 lastPartialBackup）
     func lastBackup(of vol: VolumeInfo) -> TransferJob? {
-        let all = (history + jobs).filter { $0.direction == .upload && $0.status == .completed }
+        let all = (history + jobs).filter { $0.direction == .upload && $0.status == .completed && $0.isWholeCardBackup }
         let matches = all.filter { j in
             if let u = vol.uuid, let ju = j.volumeUUID { return u == ju }
             return j.volumeName == vol.name && j.volumeUUID == nil
@@ -769,20 +828,31 @@ final class QueueEngine: ObservableObject {
 
     func pauseAll() {
         globalPaused = true
-        if let job = activeJob { pause(job.id) }
+        pausedUntil = nil
+        if let job = activeJob {
+            pause(job.id)
+            if let i = jobs.firstIndex(where: { $0.id == job.id }) { jobs[i].pausedByGlobal = true }
+        }
+        scheduleSave()
     }
+    /// Resume the queue. Tasks the user paused one by one stay paused.
     func resumeAll() {
         globalPaused = false
-        for i in jobs.indices where jobs[i].status == .paused { jobs[i].status = .queued }
+        pausedUntil = nil
+        for i in jobs.indices where jobs[i].status == .paused && jobs[i].pausedByGlobal == true {
+            jobs[i].status = .queued; jobs[i].pausedByGlobal = nil
+        }
         scheduleSave()
     }
     /// 单个任务暂停（正在传的大文件下次会从头传这一个文件；已传完的文件会跳过）
     func pause(_ id: UUID) {
         guard let i = jobs.firstIndex(where: { $0.id == id }) else { return }
         let s = jobs[i].status
-        guard s == .running || s == .queued || s == .waitingRetry || s == .waitingDailyCap else { return }
-        if s == .running { stopRcloneJob(jobs[i]); accumulateActiveTime(id) }
+        guard s == .running || s == .queued || s == .waitingRetry || s == .waitingDailyCap || s == .waitingForCard else { return }
+        if s == .running { stopRcloneJob(jobs[i]); accumulateActiveTime(id); noteJobFinished(&jobs[i], success: false) }
         jobs[i].status = .paused
+        jobs[i].pausedByGlobal = nil
+        jobs[i].jobid = nil
         jobs[i].resumeAfter = nil
         addLog(.info, L("已暂停：", "Paused: ") + jobs[i].sourceLabel)
         updateKeepAwake(); scheduleSave()
@@ -790,24 +860,29 @@ final class QueueEngine: ObservableObject {
     func resume(_ id: UUID) {
         guard let i = jobs.firstIndex(where: { $0.id == id }), jobs[i].status == .paused else { return }
         jobs[i].status = .queued
-        if globalPaused && !jobs.contains(where: { $0.status == .paused }) { globalPaused = false }
+        jobs[i].pausedByGlobal = nil
+        if globalPaused && !jobs.contains(where: { $0.status == .paused }) { globalPaused = false; pausedUntil = nil }
         scheduleSave()
     }
     func retry(_ id: UUID) {
-        guard let i = jobs.firstIndex(where: { $0.id == id }) else { return }
+        guard let i = jobs.firstIndex(where: { $0.id == id }), jobs[i].status != .running else { return }
         jobs[i].status = .queued; jobs[i].error = nil; jobs[i].resumeAfter = nil; jobs[i].autoRetries = nil
+        jobs[i].errorKind = nil; jobs[i].failedFiles = nil; jobs[i].jobid = nil
         scheduleSave()
     }
     func cancel(_ id: UUID) {
         guard let i = jobs.firstIndex(where: { $0.id == id }) else { return }
-        if jobs[i].status == .running { stopRcloneJob(jobs[i]); accumulateActiveTime(id) }
+        if jobs[i].status == .running { stopRcloneJob(jobs[i]); accumulateActiveTime(id); noteJobFinished(&jobs[i], success: false) }
         jobs[i].status = .canceled
+        jobs[i].jobid = nil
         jobs[i].finishedAt = Date()
         recordHistory(jobs[i])
         updateKeepAwake(); scheduleSave()
     }
     func remove(_ id: UUID) {
-        if let job = jobs.first(where: { $0.id == id }), job.status == .running { stopRcloneJob(job); accumulateActiveTime(id) }
+        if let i = jobs.firstIndex(where: { $0.id == id }), jobs[i].status == .running {
+            stopRcloneJob(jobs[i]); accumulateActiveTime(id); noteJobFinished(&jobs[i], success: false)
+        }
         jobs.removeAll { $0.id == id }
         updateKeepAwake(); scheduleSave()
     }
@@ -847,12 +922,13 @@ final class QueueEngine: ObservableObject {
         scheduleSave()
     }
 
-    private func stopRcloneJob(_ job: TransferJob) {
-        guard let client, let jid = job.jobid else { return }
-        Task { try? await client.call("job/stop", ["jobid": jid]) }
+    /// Stop the task's rclone run (pause / cancel / remove / card pulled). Remembered so a quick resume waits for it.
+    func stopRcloneJob(_ job: TransferJob) {
+        guard let jid = job.jobid else { return }
+        stopRclone(jobid: jid, for: job.id)
     }
 
-    private func accumulateActiveTime(_ id: UUID) {
+    func accumulateActiveTime(_ id: UUID) {
         guard let start = runStartedAt.removeValue(forKey: id),
               let i = jobs.firstIndex(where: { $0.id == id }) else { return }
         jobs[i].activeSeconds = (jobs[i].activeSeconds ?? 0) + Date().timeIntervalSince(start)
@@ -872,6 +948,7 @@ final class QueueEngine: ObservableObject {
 
     private func tick() async {
         guard ready else { return }
+        liveTick()   // queue state, done summary, chart decay, keep-awake (QueueLive.swift)
         // 后台服务意外退出 → 自动重启并把正在传的任务放回队列（整夜挂机不会卡死）
         if let d = daemon, !d.isRunning, !restarting {
             if let t = nextRestartAttempt, Date() < t { return }
@@ -879,14 +956,19 @@ final class QueueEngine: ObservableObject {
             return
         }
         checkTimedResumes()
+        applyBandwidthIfNeeded()
+        rescanWaitingCards()
         if globalPaused { return }
         if activeJob != nil {
             await pollActiveJob()
             return
         }
-        // 每日上限期间不启动新任务（账号级闸门）
-        if let cap = dailyCapUntil, Date() < cap { return }
-        if let next = jobs.first(where: { $0.status == .queued }) {
+        // Cloud storage full: account-level stop until the user frees space and resumes
+        if storageFullSince != nil { return }
+        // A speed test measures the line: don't start transfers under it
+        if runtime.speedTestRunning { return }
+        // Daily-cap pauses are per remote: jobs going to other remotes (or downloads) keep running
+        if let next = jobs.first(where: { $0.status == .queued && !capBlocks($0) }) {
             await startJob(next.id)
         }
     }
@@ -898,16 +980,21 @@ final class QueueEngine: ObservableObject {
         addLog(.error, L("后台服务意外退出，正在自动重启…", "Engine exited unexpectedly; restarting…"))
         for i in jobs.indices where jobs[i].status == .running {
             accumulateActiveTime(jobs[i].id)
+            noteJobFinished(&jobs[i], success: false)   // live speed / ETA idle; the run keeps this attempt's time
             jobs[i].status = .queued; jobs[i].jobid = nil
         }
         daemon?.stop()
+        runtime.stoppingRclone.removeAll()
+        runtime.lastAppliedRate = nil   // the new process starts unlimited: push the limit again
         let d = RcloneDaemon(rclonePath: rclonePath, configPath: configPath)
+        d.extraArgs = daemonExtraArgs()
         do {
             try await d.start()
             daemon = d
             nextRestartAttempt = nil
             status = L("就绪", "Ready"); lastError = nil
             addLog(.success, L("后台服务已重启，队列继续", "Engine restarted; queue continues"))
+            resumePendingVerifies()   // v1.4: a check interrupted by the crash runs again
         } catch {
             nextRestartAttempt = Date().addingTimeInterval(30)
             status = L("重启失败，30 秒后再试", "Restart failed; retrying in 30s")
@@ -917,38 +1004,64 @@ final class QueueEngine: ObservableObject {
         updateKeepAwake()
     }
 
+    /// Start a queued task. Everything awaited here can race with the user (pause / cancel / remove / Pause all),
+    /// so the task is re-read after every await and only committed if it's still the same queued task.
     private func startJob(_ id: UUID) async {
-        guard let i = jobs.firstIndex(where: { $0.id == id }), let client else { return }
-        var job = jobs[i]
+        guard let client, stillStartable(id) else { return }
+        // Resumed right after a pause: let the previous rclone run wind down first (never two runs on the same files)
+        if let old = runtime.stoppingRclone[id] {
+            await waitForRcloneStop(old)
+            runtime.stoppingRclone[id] = nil
+            guard stillStartable(id) else { return }
+        }
+        runtime.userStopped.remove(id)
+        runtime.failedNames[id] = nil
+        guard let i0 = jobs.firstIndex(where: { $0.id == id }) else { return }
+        var job = jobs[i0]
 
-        // 本地来源是否还在（储存卡可能已拔出）
+        // Card tasks: find *that* card (volume UUID) and use its current mount path; never upload a different card
+        switch resolveCardSource(job) {
+        case .missing(let other):
+            setWaitingForCard(&job, otherCardAtPath: other)
+            commit(job); scheduleSave()
+            return
+        case .found(let path, let root):
+            applyCardPath(&job, path: path, root: root)
+        case .notCard:
+            break
+        }
+
+        // 本地来源是否还在
         if job.sourceIsLocal {
             var isDir: ObjCBool = false
             guard FileManager.default.fileExists(atPath: job.sourceFs, isDirectory: &isDir) else {
                 job.status = .failed
                 job.finishedAt = Date()
+                job.errorKind = .sourceMissing
                 job.error = L("找不到来源：", "Source not found: ") + job.sourceFs
-                    + L("（储存卡/硬盘可能已拔出。插回后点「重试」）", " (card/drive may be unplugged — reconnect it and click Retry)")
                 commit(job); recordHistory(job)
                 addLog(.error, "✗ " + (job.error ?? ""))
-                notify(L("找不到来源", "Source not found"), job.sourceLabel)
                 scheduleSave()
                 return
             }
             job.isSingleFile = !isDir.boolValue
+            commit(job)
         } else if job.isSingleFile == nil {
-            job.isSingleFile = await remoteIsFile(job.sourceFs)
+            let isFile = await remoteIsFile(job.sourceFs)
+            guard stillStartable(id), let k = jobs.firstIndex(where: { $0.id == id }) else { return }
+            jobs[k].isSingleFile = isFile
+            job = jobs[k]
         }
 
         // 每次开始前清零该任务的统计组，避免暂停/重试后进度累加错乱
         _ = try? await client.call("core/stats-reset", ["group": job.group])
-        job.bytes = 0; job.totalBytes = 0; job.speed = 0; job.etaSeconds = nil
-        job.transfersDone = 0; job.totalTransfers = 0; job.checks = 0; job.errorsCount = 0
-        job.transferringNames = []
-        liveFiles = []; recentDone = []; liveElapsed = 0
+        guard stillStartable(id), let k1 = jobs.firstIndex(where: { $0.id == id }) else { return }
+        job = jobs[k1]
 
         let endpoint: String
-        var body: [String: Any] = ["_async": true, "_group": job.group, "_config": buildConfig(job.settings)]
+        var config = buildConfig(job.settings)
+        if let bd = backupDir(for: job) { config["BackupDir"] = bd }   // card uploads: replaced files are moved aside, never lost
+        var body: [String: Any] = ["_async": true, "_group": job.group, "_config": config]
         if job.isSingleFile == true {
             // 单个文件：用 copyfile 放进目标文件夹（sync/copy 不接受文件作为来源）
             let (srcParent, name) = Self.splitParent(job.sourceFs)
@@ -970,7 +1083,8 @@ final class QueueEngine: ObservableObject {
             guard !names.isEmpty, let list = writeFileList(for: job, names: names) else {
                 job.status = .failed
                 job.finishedAt = Date()
-                job.error = L("找不到要传的文件（储存卡/硬盘可能已拔出，或文件已被移走）。插回后点「重试」。", "None of the files could be found (card/drive unplugged, or files moved). Reconnect and click Retry.")
+                job.errorKind = .sourceMissing
+                job.error = L("找不到要传的文件（储存卡/硬盘可能已拔出，或文件已被移走）。", "None of the files could be found (card/drive unplugged, or files moved).")
                 commit(job); recordHistory(job)
                 addLog(.error, "✗ " + (job.error ?? ""))
                 scheduleSave()
@@ -989,22 +1103,40 @@ final class QueueEngine: ObservableObject {
             body["createEmptySrcDirs"] = true
             if let f = buildFilter(job.settings) { body["_filter"] = f }
         }
+        let resp: [String: Any]
         do {
-            let resp = try await client.call(endpoint, body)
-            if let n = resp["jobid"] as? NSNumber { job.jobid = n.intValue }
-            job.status = .running
-            job.error = nil
-            if job.startedAt == nil { job.startedAt = Date() }
-            runStartedAt[job.id] = Date()
-            commit(job)
-            updateKeepAwake()
-            addLog(.info, "▶ " + L("开始传输：", "Started: ") + "\(job.sourceLabel) → \(job.destFs)")
+            resp = try await client.call(endpoint, body)
         } catch {
-            commit(job)
-            var j = job
+            guard stillStartable(id), let k = jobs.firstIndex(where: { $0.id == id }) else { return }
+            var j = jobs[k]
             finish(&j, success: false, error: error.localizedDescription)
             commit(j)
+            return
         }
+        let jid = (resp["jobid"] as? NSNumber)?.intValue
+        if let hook = runtime.testHookAfterStartCall { await hook(id) }
+        // Paused / canceled / removed / Pause all while rclone was starting: stop the run we just created
+        guard stillStartable(id), let k = jobs.firstIndex(where: { $0.id == id }) else {
+            if let jid { stopRclone(jobid: jid, for: id) }
+            addLog(.info, L("任务在启动时被暂停或移除，已停止对应的传输", "Task was paused or removed while starting; stopped its transfer"))
+            return
+        }
+        var cur = jobs[k]
+        cur.jobid = jid
+        cur.status = .running
+        cur.error = nil
+        cur.errorKind = nil
+        cur.failedFiles = nil
+        cur.bytes = 0; cur.totalBytes = 0; cur.speed = 0; cur.etaSeconds = nil
+        cur.transfersDone = 0; cur.totalTransfers = 0; cur.checks = 0; cur.errorsCount = 0
+        cur.transferringNames = []
+        if cur.startedAt == nil { cur.startedAt = Date() }
+        jobs[k] = cur
+        liveFiles = []; recentDone = []; liveElapsed = 0
+        runStartedAt[id] = Date()
+        noteJobStarted(cur)   // run bookkeeping (QueueLive.swift)
+        updateKeepAwake()
+        addLog(.info, "▶ " + L("开始传输：", "Started: ") + "\(cur.sourceLabel) → \(cur.destFs)")
     }
 
     /// 远端路径是不是单个文件（operations/stat；不确定时返回 nil 按文件夹处理）
@@ -1017,14 +1149,41 @@ final class QueueEngine: ObservableObject {
         return nil
     }
 
+    /// Poll the running task. All network calls happen first; then, if the task is still the same running run,
+    /// only the poll-owned fields are updated (a pause / cancel / remove during the awaits is never overwritten).
     private func pollActiveJob() async {
-        guard let i = jobs.firstIndex(where: { $0.status == .running }), let client else { return }
-        var job = jobs[i]
-        if let stats = try? await client.call("core/stats", ["group": job.group]) {
-            let newBytes = i64(stats["bytes"])
-            if job.direction != .download, newBytes > job.bytes, isDriveFs(job.destFs) {
-                addDaily(newBytes - job.bytes)
+        guard let job0 = activeJob, let client else { return }
+        let id = job0.id, group = job0.group, jid = job0.jobid
+        let stats = try? await client.call("core/stats", ["group": group])
+        if let hook = runtime.testHookAfterPollStats { await hook(id) }
+        // 每 3 秒取一次「刚传完的文件」（rclone 只保留最近约 100 条）
+        pollCount += 1
+        var transferred: [[String: Any]]? = nil
+        if pollCount % 3 == 1 {
+            transferred = (try? await client.call("core/transferred", ["group": group]))?["transferred"] as? [[String: Any]]
+        }
+        var finished: (ok: Bool, err: String)? = nil
+        var lost = false
+        if let jid {
+            do {
+                let st = try await client.call("job/status", ["jobid": jid])
+                if st["finished"] as? Bool ?? false {
+                    finished = (st["success"] as? Bool ?? false, (st["error"] as? String) ?? "")
+                    // Last look at the per-file results, so every failed file is known
+                    if transferred == nil {
+                        transferred = (try? await client.call("core/transferred", ["group": group]))?["transferred"] as? [[String: Any]]
+                    }
+                }
+            } catch {
+                lost = error.localizedDescription.lowercased().contains("job not found")
             }
+        }
+        // 状态可能在等待网络请求期间被用户改了（暂停/取消/移除），以最新状态为准
+        guard let i = jobs.firstIndex(where: { $0.id == id }), jobs[i].status == .running, jobs[i].jobid == jid else { return }
+        var job = jobs[i]
+        if let stats {
+            let newBytes = i64(stats["bytes"])
+            if newBytes > job.bytes { noteTransferred(job, newBytes - job.bytes) }   // run total + rolling-24 h cap meter
             job.bytes = newBytes
             job.totalBytes = i64(stats["totalBytes"])
             job.speed = dbl(stats["speed"])
@@ -1046,10 +1205,7 @@ final class QueueEngine: ObservableObject {
             liveElapsed = dbl(stats["elapsedTime"])
             recordSample(job.speed)
         }
-        // 每 3 秒取一次「刚传完的文件」（rclone 只保留最近约 100 条）
-        pollCount += 1
-        if pollCount % 3 == 1, let t = try? await client.call("core/transferred", ["group": job.group]),
-           let arr = t["transferred"] as? [[String: Any]] {
+        if let arr = transferred {
             recentDone = arr.filter { !($0["checked"] as? Bool ?? false) }.suffix(50).reversed().map { f in
                 let start = Format.parseModTime(f["started_at"] as? String)
                 let end = Format.parseModTime(f["completed_at"] as? String)
@@ -1057,128 +1213,147 @@ final class QueueEngine: ObservableObject {
                 return DoneFile(name: f["name"] as? String ?? "", size: i64(f["size"]),
                                 error: f["error"] as? String ?? "", completedAt: end, seconds: secs)
             }
-        }
-        // 状态可能在等待网络请求期间被用户改了（暂停/取消），以最新状态为准
-        guard let cur = jobs.first(where: { $0.id == job.id }), cur.status == .running else { return }
-        if let jid = job.jobid {
-            do {
-                let st = try await client.call("job/status", ["jobid": jid])
-                if st["finished"] as? Bool ?? false {
-                    let ok = st["success"] as? Bool ?? false
-                    let err = (st["error"] as? String) ?? ""
-                    accumulateActiveTime(job.id)
-                    job.activeSeconds = jobs.first(where: { $0.id == job.id })?.activeSeconds
-                    finish(&job, success: ok, error: err)
-                }
-            } catch {
-                // 后台服务重启过、找不到这个任务 → 放回队列重新开始（已传完的文件会跳过）
-                if error.localizedDescription.lowercased().contains("job not found") {
-                    accumulateActiveTime(job.id)
-                    job.activeSeconds = jobs.first(where: { $0.id == job.id })?.activeSeconds
-                    job.status = .queued; job.jobid = nil
-                    addLog(.warn, L("任务在后台丢失，已放回队列：", "Task lost by the engine; re-queued: ") + job.sourceLabel)
-                }
+            // Remember which files failed (for "3 files failed: C0042.MP4…" and [Retry just these])
+            var names = runtime.failedNames[id] ?? []
+            for f in arr {
+                guard let e = f["error"] as? String, !e.isEmpty, let n = f["name"] as? String, !n.isEmpty, !names.contains(n) else { continue }
+                names.append(n)
             }
-        } else {
+            if !names.isEmpty { runtime.failedNames[id] = names }
+        }
+        if jid == nil {
             job.status = .queued
+        } else if lost {
+            // 后台服务重启过、找不到这个任务 → 放回队列重新开始（已传完的文件会跳过）
+            accumulateActiveTime(id)
+            job.activeSeconds = jobs[i].activeSeconds
+            noteJobFinished(&job, success: false)
+            job.status = .queued; job.jobid = nil
+            addLog(.warn, L("任务在后台丢失，已放回队列：", "Task lost by the engine; re-queued: ") + job.sourceLabel)
+        } else if let f = finished {
+            accumulateActiveTime(id)
+            job.activeSeconds = jobs[i].activeSeconds
+            finish(&job, success: f.ok, error: f.err)
         }
         commit(job)
     }
 
-    private func finish(_ job: inout TransferJob, success: Bool, error: String) {
+    func finish(_ job: inout TransferJob, success: Bool, error: String) {
         job.finishedAt = Date()
         liveFiles = []
+        let failedNames = runtime.failedNames.removeValue(forKey: job.id) ?? []
+        noteJobFinished(&job, success: success)   // live speed / ETA go idle now (QueueLive.swift)
         if success {
             job.status = .completed
             job.error = nil
+            job.errorKind = nil
+            job.failedFiles = nil
             job.autoRetries = nil
             sessionBytes += job.doneBytes
             var extra = "\(Format.bytes(job.doneBytes)) · \(job.transfersDone) " + L("个文件", "files")
             if let s = job.averageSpeed { extra += " · " + L("平均 ", "avg ") + Format.speed(s) }
             addLog(.success, "✔ " + job.direction.doneVerb + L("：", ": ") + "\(job.sourceLabel) (\(extra))")
-            notify(job.direction.doneVerb + " · " + job.sourceLabel, extra)
-            recordHistory(job)
+            recordHistory(job)   // no per-job notification: one summary when the whole queue is done
             if autoVerify && job.direction == .upload {
                 let id = job.id
                 DispatchQueue.main.async { [weak self] in self?.verify(id, full: false, automatic: true) }
             }
-        } else {
-            let cls = classifyError(error)
-            job.error = error
-            switch cls {
-            case .dailyCap:
-                job.status = .waitingDailyCap
-                let resume = Date().addingTimeInterval(24 * 3600)
-                job.resumeAfter = resume
-                dailyCapUntil = resume    // 账号级闸门：暂停整个队列到次日
-                job.error = L("已达 Google 每日上传上限（约 750GB/天）或本任务设定的传输上限", "Hit Google's daily upload limit (~750GB/day) or this task's max-transfer limit") + "\n" + error
-                addLog(.warn, L("已达每日上限，队列暂停，约 24 小时后自动续传", "Daily limit hit; queue paused, auto-resumes in ~24h"))
-                notify(L("已达每日上传上限", "Daily upload limit reached"), "\(job.sourceLabel): " + L("队列将在约 24 小时后自动续传", "queue auto-resumes in ~24h"))
-            case .storageFull:
+            updateKeepAwake()
+            scheduleSave()
+            return
+        }
+        // The user stopped it (pause / cancel / remove): rclone's "context canceled" is not an error
+        if runtime.userStopped.contains(job.id), error.lowercased().contains("context canceled") {
+            job.finishedAt = nil
+            if job.status == .running { job.status = .paused }
+            job.jobid = nil
+            updateKeepAwake(); scheduleSave()
+            return
+        }
+        // The card was pulled mid-upload: wait for *that* card instead of failing (finished files won't be re-sent)
+        if job.isCardJob, case .missing(let other) = resolveCardSource(job) {
+            job.finishedAt = nil
+            setWaitingForCard(&job, otherCardAtPath: other)
+            updateKeepAwake(); scheduleSave()
+            return
+        }
+        let kind = Self.classifyJobError(error, direction: job.direction, destIsLocal: job.destIsLocal, networkUp: runtime.networkUp,
+                                         sourceIsLocal: job.sourceIsLocal)
+        job.error = error
+        job.errorKind = kind
+        job.failedFiles = failedNames.isEmpty ? nil : Array(failedNames.prefix(500))
+        job.jobid = nil
+        switch kind {
+        case .dailyCap:
+            job.status = .waitingDailyCap
+            let resume = Date().addingTimeInterval(24 * 3600)
+            job.resumeAfter = resume
+            setCap(for: job, until: resume)   // pauses uploads into this remote (rolling 24 h; no-op for downloads)
+            job.error = L("已达 Google 每日上传上限（约 750GB/天）或本任务设定的传输上限", "Hit Google's daily upload limit (~750GB/day) or this task's max-transfer limit") + "\n" + error
+            addLog(.warn, L("已达每日上限，队列暂停，约 24 小时后自动续传", "Daily limit hit; queue paused, auto-resumes in ~24h"))
+            notify(L("已达每日上传上限", "Daily upload limit reached"), "\(job.sourceLabel): " + L("队列将在约 24 小时后自动续传", "queue auto-resumes in ~24h"))
+        case .storageFull where !job.destIsLocal:
+            // Account-level stop (like the daily cap): keep every task queued, pause the queue until the user resumes
+            job.status = .queued
+            job.finishedAt = nil
+            if storageFullSince == nil {
+                storageFullSince = Date()
+                addLog(.error, L("网盘空间已满，队列已暂停（任务都还在队列里）：", "Cloud storage is full — queue paused (tasks stay queued): ") + job.sourceLabel)
+                notify(L("网盘空间已满", "Google Drive is full"), L("队列已暂停。腾出空间后在 CloudFerry 里点「继续」。", "Queue paused. Free up space, then click Resume in CloudFerry."))
+            }
+        case .auth, .driveSetup:
+            job.status = .failed
+            // Plain-words diagnosis from the onboarding work (keeps the remote's own key in mind) when it recognises the error
+            let diag = Self.diagnoseGoogleError(error, ownKey: remoteName(of: job.destFs).flatMap { remote(named: $0) }?.usesOwnClient)
+            authProblem = diag.map { L("Google Drive：", "Google Drive: ") + $0.title } ?? (kind == .auth
+                ? L("Google Drive 授权失效，需要重新连接", "Google Drive authorization failed — reconnect needed")
+                : L("Google Drive 连接还没设置好（Drive API 未开启或未授权 Drive 权限）", "Google Drive isn't set up for this connection (Drive API off or Drive access not granted)"))
+            addLog(.error, (kind == .auth ? L("授权失效：", "Authorization failed: ") : L("网盘连接设置有问题：", "Drive setup problem: ")) + error)
+            notify(L("网盘连接需要处理", "Cloud connection needs attention"), L("请在 CloudFerry 里修复连接", "Fix the connection in CloudFerry"))
+            recordHistory(job)
+        case .permission, .cardRead, .sharedReadOnly, .destMissing, .sourceMissing, .storageFull, .nameClash:
+            // Retrying won't help until the user does something: fail at once with a plain explanation + one fix
+            job.status = .failed
+            let info = TransferJob.info(for: kind, job: job)
+            addLog(.error, "✗ " + info.headline + " · " + job.sourceLabel + " — " + error)
+            // Per-task failures are reported once in the end-of-queue summary (QueueLive); storage alerts stay immediate
+            if kind == .storageFull { notify(info.headline, job.sourceLabel) }
+            recordHistory(job)
+        case .offline:
+            // Waits for the connection (NWPathMonitor resumes it); a timer is the fallback. Doesn't use up retries.
+            job.status = .waitingRetry
+            job.resumeAfter = Date().addingTimeInterval(1800)
+            addLog(.warn, L("网络断开，等网络恢复后自动继续：", "Offline — will continue when the connection is back: ") + job.sourceLabel)
+        case .other:
+            let n = job.autoRetries ?? 0
+            let maxN = Self.maxAutoRetries(job)
+            if autoRetryEnabled && n < maxN {
+                let delay = Self.retryDelay(n)
+                job.autoRetries = n + 1
+                job.status = .waitingRetry
+                job.resumeAfter = Date().addingTimeInterval(delay)
+                addLog(.warn, L("传输出错，将在 \(Int(delay / 60)) 分钟后自动重试（第 \(n + 1)/\(maxN) 次）：",
+                                "Transfer error; auto-retry in \(Int(delay / 60)) min (\(n + 1)/\(maxN)): ") + "\(job.sourceLabel): \(error)")
+            } else {
                 job.status = .failed
-                job.error = L("网盘空间已满：", "Cloud storage full: ") + error
-                addLog(.error, L("网盘空间已满：", "Cloud storage full: ") + job.sourceLabel)
-                notify(L("网盘空间已满", "Cloud storage full"), job.sourceLabel)
-                recordHistory(job)
-            case .auth:
-                job.status = .failed
-                job.error = L("网盘授权失效（令牌过期，或 rclone 共享 key 被 Google 停用）。请到「我的网盘」重新连接；若反复失败，请改用自己的 client_id。\n",
-                              "Cloud authorization failed (token expired, or rclone's shared key was retired by Google). Reconnect under Remotes; if it keeps failing, use your own client_id.\n") + error
-                authProblem = L("Google Drive 授权失效，需要重新连接", "Google Drive authorization failed — reconnect needed")
-                addLog(.error, L("授权失效：", "Authorization failed: ") + error)
-                notify(L("网盘授权失效", "Cloud authorization failed"), L("请在 CloudFerry 里重新连接网盘", "Reconnect the remote in CloudFerry"))
-                recordHistory(job)
-            case .sourceMissing:
-                job.status = .failed
-                job.error = L("找不到来源（储存卡/硬盘可能已拔出，或网盘里的文件夹已被删除）。插回后点「重试」。\n",
-                              "Source not found (card/drive unplugged, or the cloud folder was deleted). Reconnect and click Retry.\n") + error
-                addLog(.error, "✗ " + L("找不到来源：", "Source not found: ") + job.sourceLabel)
-                notify(L("找不到来源", "Source not found"), job.sourceLabel)
-                recordHistory(job)
-            case .other:
-                let n = job.autoRetries ?? 0
-                if autoRetryEnabled && n < Self.retryDelays.count {
-                    let delay = Self.retryDelays[n]
-                    job.autoRetries = n + 1
-                    job.status = .waitingRetry
-                    job.resumeAfter = Date().addingTimeInterval(delay)
-                    addLog(.warn, L("传输出错，将在 \(Int(delay / 60)) 分钟后自动重试（第 \(n + 1)/\(Self.retryDelays.count) 次）：",
-                                    "Transfer error; auto-retry in \(Int(delay / 60)) min (\(n + 1)/\(Self.retryDelays.count)): ") + "\(job.sourceLabel): \(error)")
-                } else {
-                    job.status = .failed
-                    addLog(.error, "✗ " + L("失败：", "Failed: ") + "\(job.sourceLabel): \(error)")
-                    notify(L("传输失败", "Transfer failed"), "\(job.sourceLabel): \(error)")
-                    recordHistory(job)
-                }
+                addLog(.error, "✗ " + L("失败：", "Failed: ") + "\(job.sourceLabel): \(error)")
+                recordHistory(job)   // reported in the end-of-queue summary (no per-task notification)
             }
         }
         updateKeepAwake()
         scheduleSave()
     }
 
-    static let retryDelays: [TimeInterval] = [120, 600, 1800]
-
-    enum ErrorClass { case dailyCap, storageFull, auth, sourceMissing, other }
-    private func classifyError(_ e: String) -> ErrorClass {
-        let s = e.lowercased()
-        if s.contains("storagequotaexceeded") || s.contains("storage quota") || s.contains("no space left")
-            || (s.contains("space") && s.contains("full")) { return .storageFull }
-        // 每日上传上限：rclone 用 --drive-stop-on-upload-limit 时报 "User rate limit exceeded."（小写+句号）；
-        // 以及本任务的 --max-transfer 上限。注意：普通的 "Rate Limit Exceeded" 只是临时限速，不能当成每日上限停 24 小时。
-        if e.contains("User rate limit exceeded.") || s.contains("max transfer limit reached")
-            || s.contains("upload limit") || s.contains("dailylimitexceeded")
-            || (s.contains("quotaexceeded") && !s.contains("ratelimit")) { return .dailyCap }
-        if s.contains("invalid_grant") || s.contains("invalid_client") || s.contains("unauthorized_client")
-            || s.contains("deleted_client") || s.contains("couldn't fetch token") || s.contains("token expired")
-            || s.contains("access_denied") || s.contains("couldn't find root directory id") { return .auth }
-        if s.contains("directory not found") || s.contains("no such file or directory")
-            || s.contains("object not found") || s.contains("is a file not a directory") { return .sourceMissing }
-        return .other
-    }
+    /// App auto-retry delays: 2, 10, 30 minutes, then every 30 minutes (count: Settings → Automatic retries).
+    nonisolated static let retryDelays: [TimeInterval] = [120, 600, 1800]
 
     private func checkTimedResumes() {
         let now = Date()
-        if let cap = dailyCapUntil, now >= cap { dailyCapUntil = nil }
+        pruneCaps(now: now)
+        if let until = pausedUntil, now >= until {
+            addLog(.info, L("暂停时间到，队列继续", "Pause time is up — queue resumes"))
+            resumeAll()
+        }
         var changed = false
         for i in jobs.indices where jobs[i].status == .waitingDailyCap || jobs[i].status == .waitingRetry {
             if let t = jobs[i].resumeAfter, now >= t {
@@ -1189,14 +1364,9 @@ final class QueueEngine: ObservableObject {
     }
 
     /// 手动立即续传（不等 24 小时 / 不等自动重试）
-    func resumeDailyCapNow(_ id: UUID) { dailyCapUntil = nil; retry(id) }
-
-    private func addDaily(_ b: Int64) {
-        let k = Self.dayKey(Date())
-        dailyUploads[k, default: 0] += b
-        if dailyUploads.count > 30 {
-            for key in dailyUploads.keys.sorted().dropLast(30) { dailyUploads.removeValue(forKey: key) }
-        }
+    func resumeDailyCapNow(_ id: UUID) {
+        if let j = jobs.first(where: { $0.id == id }) { clearCap(for: j) } else { dailyCapUntil = nil }
+        retry(id)
     }
 
     // MARK: - 历史记录（持久化，清除队列也不会丢）
@@ -1204,9 +1374,15 @@ final class QueueEngine: ObservableObject {
     private func loadHistory() {
         guard let data = try? Data(contentsOf: AppPaths.historyFile) else { return }
         let dec = JSONDecoder()
-        if let h = try? dec.decode([TransferJob].self, from: data) { history = h }
+        if let h = try? dec.decode([TransferJob].self, from: data) {
+            history = h
+            // v1.4: v1.3 never cleared `verified` after a failed check; make those failures explicit
+            var migrated = 0
+            for i in history.indices where history[i].migrateLegacyVerify() { migrated += 1 }
+            if migrated > 0 { scheduleHistorySave() }
+        }
     }
-    private func recordHistory(_ job: TransferJob) {
+    func recordHistory(_ job: TransferJob) {
         if job.sourceLabel.hasPrefix("__selftest") && ProcessInfo.processInfo.environment["CLOUDFERRY_SELFTEST"] == nil { return }
         if let i = history.firstIndex(where: { $0.id == job.id }) { history[i] = job }
         else { history.insert(job, at: 0) }
@@ -1215,7 +1391,7 @@ final class QueueEngine: ObservableObject {
     }
     func removeHistory(_ ids: Set<UUID>) { history.removeAll { ids.contains($0.id) }; scheduleHistorySave() }
     func clearHistory() { history.removeAll(); scheduleHistorySave() }
-    private func scheduleHistorySave() {
+    func scheduleHistorySave() {
         historySaveThrottle?.cancel()
         historySaveThrottle = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 600_000_000)
@@ -1232,86 +1408,122 @@ final class QueueEngine: ObservableObject {
     @Published var externalVolumes: [VolumeInfo] = []
     @Published var newlyMounted: VolumeInfo? = nil
 
+    /// Test runs (CLOUDFERRY_DATA_DIR) never react to the Mac's real drives being mounted or unmounted:
+    /// only their own CFTEST_ volumes are looked at, so a card the owner inserts is never read by a test copy.
+    nonisolated static func testRunIgnoresVolume(_ url: URL?) -> Bool {
+        guard isTestDataDir else { return false }
+        guard let url else { return true }
+        return !url.lastPathComponent.hasPrefix("CFTEST_")
+    }
+
     private func startVolumeWatch() {
+        IngestPrefs.migrateLegacyIfNeeded()
         let nc = NSWorkspace.shared.notificationCenter
         nc.addObserver(forName: NSWorkspace.didMountNotification, object: nil, queue: .main) { [weak self] note in
             MainActor.assumeIsolated {
                 guard let self else { return }
-                self.scanVolumes()
-                guard self.autoDetectVolumes else { return }
-                if let url = note.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL,
-                   let vol = self.externalVolumes.first(where: { $0.url == url }) {
-                    self.newlyMounted = vol
-                    self.addLog(.info, L("检测到外接设备：", "Detected drive: ") + vol.name)
-                    var text = vol.name + L("，可在 CloudFerry 一键备份", " — back it up in CloudFerry")
-                    if let last = self.lastBackup(of: vol) {
-                        text = vol.name + L("（\(Format.relative(last.finishedAt))备份过）", " (backed up \(Format.relative(last.finishedAt)))")
-                    }
-                    self.notify(L("检测到外接设备", "External drive detected"), text)
+                let url = note.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL
+                if Self.testRunIgnoresVolume(url) { return }
+                // Classification (camera card / disk image / Time Machine…) runs in the background. Once it's known:
+                // a card that tasks (or checks) were waiting for came back → resume them (v1.4 jobs) instead of
+                // offering it as a new card; otherwise offer it / open the import sheet (v1.4 ingest).
+                self.scanVolumes { [weak self] in
+                    guard let self else { return }
+                    if let url, self.resumeJobsWaiting(forVolumeAt: url) { return }
+                    self.volumeDidMount(url)
                 }
             }
         }
-        nc.addObserver(forName: NSWorkspace.didUnmountNotification, object: nil, queue: .main) { [weak self] _ in
+        nc.addObserver(forName: NSWorkspace.didUnmountNotification, object: nil, queue: .main) { [weak self] note in
             MainActor.assumeIsolated {
                 guard let self else { return }
-                self.scanVolumes()
-                if let n = self.newlyMounted, !self.externalVolumes.contains(n) { self.newlyMounted = nil }
+                let url = note.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL
+                if Self.testRunIgnoresVolume(url) { return }
+                self.handleVolumeUnmounted(url)   // v1.4: running card task → waits for the card
+                self.scanVolumes { [weak self] in
+                    guard let self, let n = self.newlyMounted else { return }
+                    if !self.externalVolumes.contains(where: { $0.identity == n.identity }) { self.newlyMounted = nil }
+                }
             }
         }
-        scanVolumes()
+        scanVolumes { [weak self] in self?.offerFakeInsertIfRequested() }
     }
 
-    /// 只读取卷的元数据（名称、容量、UUID），不读取卡里的文件
-    func scanVolumes() {
-        let keys: [URLResourceKey] = [.volumeNameKey, .volumeIsRemovableKey, .volumeIsEjectableKey,
-                                      .volumeIsInternalKey, .volumeTotalCapacityKey, .volumeAvailableCapacityKey,
-                                      .volumeUUIDStringKey]
-        let urls = FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: keys,
-                                                         options: [.skipHiddenVolumes]) ?? []
-        var result: [VolumeInfo] = []
-        for u in urls {
-            guard u.path != "/", let rv = try? u.resourceValues(forKeys: Set(keys)) else { continue }
-            let removable = (rv.volumeIsRemovable ?? false) || (rv.volumeIsEjectable ?? false)
-            let isExternal = removable || !(rv.volumeIsInternal ?? true)
-            guard isExternal else { continue }
-            result.append(VolumeInfo(url: u, name: rv.volumeName ?? u.lastPathComponent,
-                                     isRemovable: removable,
-                                     total: Int64(rv.volumeTotalCapacity ?? 0),
-                                     free: Int64(rv.volumeAvailableCapacity ?? 0),
-                                     uuid: rv.volumeUUIDString))
+    private var volumeScanGen = 0
+    private var volumeScanWaiters: [() -> Void] = []
+    var volumeKindCache: [String: (VolumeKind, CardFormat?)] = [:]   // path|uuid → classification
+
+    /// Reads volume metadata and top-level folder names only (never the files on a card). Disk images (including
+    /// CloudFerry's own DMG), network shares and Time Machine disks are left out. `then` runs once the list is published.
+    func scanVolumes(then: (() -> Void)? = nil) {
+        volumeScanGen += 1
+        let gen = volumeScanGen
+        if let then { volumeScanWaiters.append(then) }
+        let cache = volumeKindCache
+        let own = (try? Bundle.main.bundleURL.resourceValues(forKeys: [.volumeURLKey]))?.volume
+        Task { [weak self] in
+            let (result, finalCache) = await Task.detached(priority: .userInitiated) { () -> ([VolumeInfo], [String: (VolumeKind, CardFormat?)]) in
+                var newCache = cache
+                var out: [VolumeInfo] = []
+                for var v in QueueEngine.mountedVolumeCandidates() {
+                    let key = v.url.path + "|" + (v.uuid ?? "")
+                    let cls = newCache[key] ?? VolumeClassifier.classify(v.url, ownBundleVolume: own, fake: FakeCards.isFake(v.url))
+                    newCache[key] = cls
+                    v.kind = cls.0; v.format = cls.1
+                    if v.kind == .cameraCard || v.kind == .drive { out.append(v) }
+                }
+                let sorted = out.sorted { a, b in
+                    a.isCameraCard != b.isCameraCard ? a.isCameraCard : a.name.localizedStandardCompare(b.name) == .orderedAscending
+                }
+                return (sorted, newCache)
+            }.value
+            guard let self, gen == self.volumeScanGen else { return }
+            self.volumeKindCache = finalCache
+            if self.externalVolumes != result { self.externalVolumes = result }
+            let waiters = self.volumeScanWaiters
+            self.volumeScanWaiters = []
+            waiters.forEach { $0() }
         }
-        externalVolumes = result.sorted { $0.name < $1.name }
     }
 
     func dismissNewlyMounted() { newlyMounted = nil }
 
-    /// 备份一个外接卷（整盘）到默认网盘
+    /// Back up one external drive: opens the card import sheet (shoot name, camera, what to copy)
     func backupVolume(_ vol: VolumeInfo) {
-        guard let remote = defaultDestRemote, !remote.isEmpty else { return }
-        addUploadJobs(sources: [vol.url], destRemote: remote, destPath: defaultDestPath)
-        if newlyMounted == vol { newlyMounted = nil }
+        CardImportPanel.open(engine: self, cards: [CardSource(vol)])
+        if newlyMounted?.identity == vol.identity { newlyMounted = nil }
     }
 
+    /// Back up every camera card (not other drives, not muted cards): one import sheet with all of them
     func backupAllExternal() {
-        guard let remote = defaultDestRemote, !remote.isEmpty else { return }
-        let urls = externalVolumes.map { $0.url }
-        guard !urls.isEmpty else { return }
-        addUploadJobs(sources: urls, destRemote: remote, destPath: defaultDestPath)
+        let cards = offerableCards
+        guard !cards.isEmpty else { return }
+        CardImportPanel.open(engine: self, cards: cards.map { CardSource($0) })
         newlyMounted = nil
     }
 
     // MARK: - 保持唤醒 / 通知 / 开机启动
 
-    private func updateKeepAwake() {
-        let active = keepAwakeEnabled && jobs.contains { $0.status == .running }
-        if active, sleepAssertion == nil {
+    /// Holds a power assertion while the queue has work that needs the Mac awake (transferring, checking,
+    /// waiting to retry, queued). Not held through a 24 h daily-cap wait. Changes are logged to events.log.
+    func updateKeepAwake() {
+        let reason = keepAwakeReason()
+        if let reason, sleepAssertion == nil {
             // 原生电源断言：传输期间阻止系统/显示器空闲睡眠（比 caffeinate 更干净）
             sleepAssertion = ProcessInfo.processInfo.beginActivity(
                 options: [.idleSystemSleepDisabled, .suddenTerminationDisabled],
                 reason: "CloudFerry is transferring files")
-        } else if !active, let a = sleepAssertion {
+            live.keepAwakeReason = reason
+            addLog(.info, L("保持唤醒（", "Keeping the Mac awake (") + reason + L("）", ")"))
+        } else if reason == nil, let a = sleepAssertion {
             ProcessInfo.processInfo.endActivity(a)
             sleepAssertion = nil
+            live.keepAwakeReason = nil
+            addLog(.info, dailyCapUntil != nil
+                   ? L("等待每日上限期间允许 Mac 睡眠，醒来后队列自动继续", "Mac may sleep during the daily-cap wait; the queue resumes when it wakes")
+                   : L("不再阻止 Mac 睡眠", "Mac may sleep again"))
+        } else if let reason, reason != live.keepAwakeReason {
+            live.keepAwakeReason = reason
         }
     }
 
@@ -1319,7 +1531,7 @@ final class QueueEngine: ObservableObject {
     private func setupNotifications() {
         // 只有作为正式 .app 运行时才能用系统通知中心（点通知可回到 App）；否则退回 osascript
         guard Bundle.main.bundleURL.pathExtension == "app", Bundle.main.bundleIdentifier != nil,
-              ProcessInfo.processInfo.environment["CLOUDFERRY_SELFTEST"] == nil else { return }
+              !Self.suppressSystemNotifications else { return }
         let c = UNUserNotificationCenter.current()
         c.delegate = NotificationRouter.shared
         c.requestAuthorization(options: [.alert, .sound]) { [weak self] granted, _ in
@@ -1328,7 +1540,11 @@ final class QueueEngine: ObservableObject {
     }
 
     func notify(_ title: String, _ text: String) {
-        guard notificationsEnabled, ProcessInfo.processInfo.environment["CLOUDFERRY_SELFTEST"] == nil else { return }
+        guard notificationsEnabled else { return }
+        live.notifyCount += 1
+        live.lastNotification = (title, text)
+        // Test runs (self-tests, CLOUDFERRY_DATA_DIR) only log what would have been shown
+        guard !Self.suppressSystemNotifications else { addLog(.info, "[notification] \(title) — \(text)"); return }
         if useSystemNotifications {
             let content = UNMutableNotificationContent()
             content.title = title
@@ -1367,15 +1583,13 @@ final class QueueEngine: ObservableObject {
         c["Checkers"] = s.checkers
         c["MaxBacklog"] = s.maxBacklog
         if !s.orderBy.isEmpty { c["OrderBy"] = s.orderBy }
-        c["TPSLimit"] = s.tpsLimit
-        c["TPSLimitBurst"] = s.tpsLimitBurst
-        if !s.bwLimit.isEmpty { c["BwLimit"] = s.bwLimit }
+        // TPSLimit / BwLimit are process-wide in rclone and ignored per job: they're set on the rcd command line
+        // (daemonExtraArgs) and live with core/bwlimit (Bandwidth.swift).
         if !s.maxTransfer.isEmpty {
             c["MaxTransfer"] = s.maxTransfer
             c["CutoffMode"] = s.cutoffMode.rawValue
         }
-        c["Retries"] = s.retries
-        c["RetriesInterval"] = 15_000_000_000   // 两次整体重试间隔 15 秒（网络短暂断开能扛过去），单位纳秒
+        // "Retries" is a CLI-only loop (the rc API runs each copy once); CloudFerry's own automatic retries replace it.
         c["LowLevelRetries"] = s.lowLevelRetries
         c["CheckFirst"] = s.checkFirst
         if s.checksum { c["CheckSum"] = true }
@@ -1392,7 +1606,8 @@ final class QueueEngine: ObservableObject {
     /// 系统垃圾文件规则。注意：不能写成 "**/.DS_Store"——那样匹配不到储存卡根目录的垃圾文件（已实测）
     static let junkRules = [".DS_Store", "._*", ".Spotlight-V100/**", ".Trashes/**", ".fseventsd/**",
                             ".TemporaryItems/**", ".DocumentRevisions-V100/**", ".apdisk",
-                            "Thumbs.db", "desktop.ini", "$RECYCLE.BIN/**", "System Volume Information/**"]
+                            "Thumbs.db", "desktop.ini", "$RECYCLE.BIN/**", "System Volume Information/**",
+                            JunkFiles.timeMachineOptOut]
 
     func excludeRules(_ s: TransferSettings) -> [String] {
         var excludes: [String] = []
@@ -1442,7 +1657,7 @@ final class QueueEngine: ObservableObject {
         if s.trackRenames { args += ["--track-renames"] }
         if s.immutable { args += ["--immutable"] }
         if !s.orderBy.isEmpty { args += ["--order-by", "\"\(s.orderBy)\""] }
-        args += ["--retries", "\(s.retries)", "--retries-sleep", "15s", "--low-level-retries", "\(s.lowLevelRetries)"]
+        args += ["--low-level-retries", "\(s.lowLevelRetries)"]
         args += ["--buffer-size", "\(s.bufferSizeMiB)Mi"]
         if s.excludeSystemJunk { args += ["--exclude", "\".DS_Store\"", "--exclude", "\"._*\"", "--exclude", "\".Spotlight-V100/**\"", "…"] }
         if !s.minAge.isEmpty { args += ["--min-age", s.minAge] }
@@ -1455,7 +1670,7 @@ final class QueueEngine: ObservableObject {
 
     // MARK: - 持久化
 
-    private func commit(_ job: TransferJob) {
+    func commit(_ job: TransferJob) {
         guard let i = jobs.firstIndex(where: { $0.id == job.id }) else { return }
         jobs[i] = job
     }
@@ -1472,8 +1687,14 @@ final class QueueEngine: ObservableObject {
         guard let client else {
             tester.error = L("引擎未就绪，无法测速", "Engine not ready"); tester.phase = .failed; return
         }
+        if activeJob != nil {
+            tester.error = L("正在传输。先暂停队列再测速。", "A transfer is running. Pause the queue to test."); tester.phase = .failed; return
+        }
         let base = settings
         let isDrive = remote(named: remoteName)?.isDrive ?? false
+        runtime.speedTestRunning = true
+        applyBandwidthIfNeeded(force: true)
+        defer { runtime.speedTestRunning = false; applyBandwidthIfNeeded(force: true) }
         await tester.run(client: client, remoteName: remoteName, isDrive: isDrive,
                          baseSettings: base, baseConfig: buildConfig(base), ramBytes: totalRAMBytes,
                          includeDownload: includeDownload,
@@ -1481,6 +1702,8 @@ final class QueueEngine: ObservableObject {
     }
 
     func applyRecommended(_ s: TransferSettings) {
+        var s = s
+        s.bwLimit = settings.bwLimit   // the recommendation never wipes the user's speed limit / timetable
         settings = s
         scheduleSave()
         addLog(.success, L("已应用测速推荐参数", "Applied recommended settings"))
@@ -1492,12 +1715,32 @@ final class QueueEngine: ObservableObject {
     @Published var connectLog = ""
     /// 连接/切换通道的进度说明（给界面显示）
     @Published var connectPhase = ""
+    /// The Google sign-in link rclone printed ("go to the following link: …") — the UI offers Open / Copy.
+    @Published var connectAuthURL: URL? = nil
+    /// When the current sign-in started (elapsed timer, "Stuck?" panel after 60 s).
+    @Published var connectStartedAt: Date? = nil
     /// 最近一次连接失败的原因（给界面显示）
     var lastConnectFailure: String? = nil
+    /// The same failure as a structured diagnosis (title, fix, fix button), when we recognise it.
+    var lastConnectDiagnosis: GoogleDiagnosis? = nil
+    /// A brand-new remote that signed in but failed its test (API off, Drive box unticked…): kept so "Test again" works.
+    var lastConnectUnverifiedRemote: String? = nil
     /// 最近一次连接成功后的测试结果（容量等）
     var lastConnectDetail: String? = nil
-    private var connectProcess: Process?
-    static let pendingSuffix = "__cfnew"
+    /// Signed-in Google account per Drive remote (cached in prefs; see fetchAccountEmail).
+    @Published var accountEmails: [String: String] = (Prefs.dictionary(forKey: "cf.accountEmails") as? [String: String]) ?? [:]
+    var accountLookupsDone: Set<String> = []
+    private(set) var connectProcess: Process?
+    private var connectGeneration = 0
+    /// The sheet that started the running sign-in. Several sheets can be open at once (onboarding, the own-key
+    /// wizard, Sign in again), so only the owner may cancel it.
+    private weak var connectOwner: AnyObject?
+    /// Sign-in gives up after this long (kills the waiting rclone so port 53682 is freed).
+    var connectTimeout: TimeInterval = 600
+    /// Self-test hooks: a fake rclone for `config create` and a fake connection test (no network, no OAuth).
+    var connectRcloneOverride: String? = nil
+    var connectVerifyOverride: ((String) async -> (Bool, String))? = nil
+    nonisolated static let pendingSuffix = "__cfnew"
 
     /// 某个网盘是否正被正在运行的任务使用
     func activeJob(using remoteName: String) -> TransferJob? {
@@ -1509,35 +1752,66 @@ final class QueueEngine: ObservableObject {
     /// 在 App 内驱动 rclone 完成 Google Drive OAuth：浏览器会自动弹出让用户授权。
     /// 安全做法：若同名网盘已存在，先授权到一个临时名字（xxx__cfnew），测试通过后才把新凭据换进原网盘；
     /// 授权失败 / 取消 / 测试不通过 → 原来的连接一点不动。原网盘名字不变，所以队列、历史、默认目的地都不受影响。
+    /// A new remote is only reported as connected after it passes a test; if the test fails the remote is kept
+    /// (its token is valid) and `lastConnectUnverifiedRemote` / `lastConnectDiagnosis` say what to fix.
+    /// `allowSharedKey`: only when the user explicitly chose to move an own-key remote to rclone's shared key.
+    /// `owner`: the sheet asking (only it can cancel this sign-in; see cancelConnect(owner:)).
     func connectDrive(name: String, clientID: String, clientSecret: String, useOwnClientID: Bool,
-                      completion: @escaping (Bool) -> Void) {
-        guard let rclonePath, let configPath else { completion(false); return }
-        guard !connecting else { return }
+                      allowSharedKey: Bool = false, owner: AnyObject? = nil, completion: @escaping (Bool) -> Void) {
+        guard let realRclone = rclonePath, let configPath else { completion(false); return }
+        guard !connecting else {
+            refuseConnect(L("另一个 Google 登录还在进行。先完成或取消它，再试一次。",
+                            "Another Google sign-in is still running. Finish or cancel it, then try again."), completion: completion)
+            return
+        }
+        connectOwner = owner
         lastConnectFailure = nil
         lastConnectDetail = nil
-        let exists = remotes.contains(where: { $0.name == name })
+        lastConnectDiagnosis = nil
+        lastConnectUnverifiedRemote = nil
+        let existing = remotes.first(where: { $0.name == name })
+        let exists = existing != nil
         if exists, let busy = activeJob(using: name) {
             lastConnectFailure = L("「\(name)」正在传输（\(busy.sourceLabel)）。请等它传完，或先暂停，再切换。",
                                    "“\(name)” is transferring (\(busy.sourceLabel)). Wait for it to finish or pause it, then switch.")
             addLog(.warn, lastConnectFailure!)
             completion(false); return
         }
+        if let existing, existing.usesOwnClient, !useOwnClientID, !allowSharedKey {
+            lastConnectFailure = L("「\(name)」用的是你自己的通道，CloudFerry 不会悄悄把它换回 rclone 公用通道。",
+                                   "“\(name)” uses your own key; CloudFerry won't quietly move it back to rclone's shared key.")
+            addLog(.warn, lastConnectFailure!)
+            completion(false); return
+        }
         let target = exists ? name + Self.pendingSuffix : name
         connecting = true
         connectLog = ""
-        connectPhase = L("浏览器已打开，请在浏览器里登录 Google 并点「允许」…", "Browser opened — sign in to Google and click Allow…")
+        connectAuthURL = nil
+        connectStartedAt = Date()
+        connectGeneration += 1
+        connectPhase = L("正在打开浏览器…", "Opening your browser…")
 
+        // A sign-in left over from a crash would still hold port 53682
+        let leftovers = RcloneDaemon.killOrphans(configPath: configPath)
+        if leftovers > 0 { addLog(.warn, L("已关闭 \(leftovers) 个遗留的登录进程", "Stopped \(leftovers) leftover sign-in process(es)")) }
         // 清掉上次没完成的临时项（只删本地配置，不动云端数据）
         if exists { runRcloneConfig(["config", "delete", target]) }
 
-        addLog(.info, L("开始连接 Google Drive（", "Connecting Google Drive (") + (useOwnClientID ? L("你自己的通道", "your own client") : L("rclone 公用通道", "rclone shared client")) + L("），浏览器将自动打开进行授权…", "); a browser will open for authorization…"))
+        addLog(.info, L("开始连接 Google Drive（", "Connecting Google Drive (") + (useOwnClientID ? L("你自己的通道", "your own key") : L("rclone 公用通道", "rclone shared key")) + L("），浏览器将自动打开进行授权…", "); a browser will open for authorization…"))
         var args = ["config", "create", target, "drive", "scope=drive", "--config", configPath]
         if useOwnClientID {
             args.append("client_id=\(clientID)")
             args.append("client_secret=\(clientSecret)")
         }
+        launchConnect(rclone: connectRcloneOverride ?? realRclone, args: args, name: name, target: target, exists: exists,
+                      ownKey: useOwnClientID, allowSharedKey: allowSharedKey, attempt: 0, completion: completion)
+    }
+
+    private func launchConnect(rclone: String, args: [String], name: String, target: String, exists: Bool, ownKey: Bool,
+                               allowSharedKey: Bool, attempt: Int, completion: @escaping (Bool) -> Void) {
+        let gen = connectGeneration
         let p = Process()
-        p.executableURL = URL(fileURLWithPath: rclonePath)
+        p.executableURL = URL(fileURLWithPath: rclone)
         p.arguments = args
         let pipe = Pipe(); p.standardOutput = pipe; p.standardError = pipe
         pipe.fileHandleForReading.readabilityHandler = { fh in
@@ -1545,6 +1819,10 @@ final class QueueEngine: ObservableObject {
             guard !data.isEmpty, let s = String(data: data, encoding: .utf8) else { return }
             DispatchQueue.main.async {
                 self.connectLog += s
+                if self.connectAuthURL == nil, let u = Self.parseAuthURL(self.connectLog) {
+                    self.connectAuthURL = u
+                    self.connectPhase = L("请在浏览器里登录 Google，最后点「继续 / 允许」…", "Sign in to Google in your browser, then click Continue / Allow…")
+                }
                 for line in s.split(separator: "\n") {
                     let t = line.trimmingCharacters(in: .whitespaces)
                     // 不把密钥/令牌写进日志
@@ -1556,65 +1834,164 @@ final class QueueEngine: ObservableObject {
         p.terminationHandler = { proc in
             DispatchQueue.main.async {
                 pipe.fileHandleForReading.readabilityHandler = nil
-                self.connectProcess = nil
+                if self.connectProcess === proc { self.connectProcess = nil }
                 let exitedOK = proc.terminationStatus == 0
                 Task { @MainActor in
-                    var ok = false
-                    var created = false
-                    if exitedOK, let cfg = try? await self.client?.call("config/get", ["name": target]), cfg["token"] != nil {
-                        created = true
-                    }
-                    if created {
-                        if exists {
-                            self.connectPhase = L("授权完成，正在测试新通道…", "Authorized — testing the new connection…")
-                            ok = await self.swapRemoteCredentials(from: target, into: name)
-                        } else {
-                            ok = true
-                            self.lastConnectDetail = await self.testRemote(target).1
-                        }
-                    } else {
-                        if exists { self.runRcloneConfig(["config", "delete", target]) }
-                        if self.lastConnectFailure == nil {
-                            self.lastConnectFailure = L("浏览器里的授权没有完成（被取消、关掉了页面，或 Google 拒绝了）。",
-                                                        "Authorization in the browser didn't complete (canceled, page closed, or Google refused).")
-                        }
-                    }
-                    await self.refreshRemotes()
-                    self.connecting = false
-                    self.connectPhase = ""
-                    if ok {
-                        self.defaultDestRemote = name
-                        self.authProblem = nil
-                        self.scheduleSave()
-                        self.addLog(.success, L("已连接网盘：", "Connected: ") + name + (useOwnClientID ? L("（你自己的通道）", " (your own client)") : ""))
-                    } else {
-                        self.addLog(.error, L("连接未完成：", "Connection did not complete: ") + (self.lastConnectFailure ?? "")
-                                    + (exists ? L(" 原来的连接没有改动。", " The existing connection was left unchanged.") : ""))
-                    }
-                    completion(ok)
+                    await self.finishConnect(exitedOK: exitedOK, rclone: rclone, args: args, name: name, target: target, exists: exists,
+                                             ownKey: ownKey, allowSharedKey: allowSharedKey, attempt: attempt, completion: completion)
                 }
             }
         }
-        do { try p.run(); connectProcess = p }
-        catch {
+        do {
+            try p.run()
+            connectProcess = p
+        } catch {
             connecting = false
+            connectOwner = nil
             connectPhase = ""
+            connectStartedAt = nil
             lastConnectFailure = L("无法启动 rclone：", "Failed to launch rclone: ") + error.localizedDescription
             addLog(.error, lastConnectFailure!)
             completion(false)
+            return
+        }
+        // Hard timeout: an abandoned sign-in must not hold port 53682 forever
+        DispatchQueue.main.asyncAfter(deadline: .now() + connectTimeout) { [weak self, weak p] in
+            guard let self, let p, p.isRunning, self.connectGeneration == gen, self.connectProcess === p else { return }
+            self.lastConnectDiagnosis = Self.make(.timeout)
+            self.lastConnectFailure = self.lastConnectDiagnosis?.message
+            self.addLog(.warn, L("登录超时，已停止等待", "Sign-in timed out; stopped waiting"))
+            Self.stopProcess(p)
         }
     }
 
-    func cancelConnect() {
-        lastConnectFailure = L("已取消。", "Canceled.")
-        connectProcess?.terminate()
-        connectProcess = nil
-        addLog(.warn, L("已取消连接", "Connection canceled"))
+    private func finishConnect(exitedOK: Bool, rclone: String, args: [String], name: String, target: String, exists: Bool,
+                               ownKey: Bool, allowSharedKey: Bool, attempt: Int, completion: @escaping (Bool) -> Void) async {
+        var ok = false
+        var created = false
+        let targetCfg = try? await client?.call("config/get", ["name": target])
+        if exitedOK, targetCfg?["token"] != nil { created = true }
+        // Port 53682 held by an old sign-in of ours: stop it and try once more
+        if !created, attempt == 0, lastConnectFailure == nil, connectLog.lowercased().contains("address already in use") {
+            let n = RcloneDaemon.killOrphans(configPath: configPath)
+            addLog(.warn, L("端口 53682 被占用，已关闭 \(n) 个遗留的登录进程，正在重试…", "Port 53682 busy; stopped \(n) leftover sign-in(s), retrying…"))
+            try? await Task.sleep(nanoseconds: 800_000_000)
+            connectLog = ""
+            launchConnect(rclone: rclone, args: args, name: name, target: target, exists: exists, ownKey: ownKey,
+                          allowSharedKey: allowSharedKey, attempt: 1, completion: completion)
+            return
+        }
+        if created {
+            connectPhase = L("授权完成，正在测试连接…", "Authorized — testing the connection…")
+            connectAuthURL = nil
+            if exists {
+                ok = await swapRemoteCredentials(from: target, into: name, verify: connectVerifyOverride, allowSharedKey: allowSharedKey)
+            } else {
+                let (tOK, msg): (Bool, String)
+                if let v = connectVerifyOverride { (tOK, msg) = await v(target) } else { (tOK, msg) = await testRemote(target) }
+                if tOK {
+                    ok = true
+                    lastConnectDetail = msg
+                } else {
+                    // Honest result: signed in, but Drive isn't usable yet. Keep the remote (its token is valid).
+                    lastConnectUnverifiedRemote = target
+                    lastConnectDiagnosis = Self.diagnoseGoogleError(msg, ownKey: ownKey)
+                    lastConnectFailure = L("已经登录，但测试没通过。", "Signed in, but the connection test failed.") + "\n"
+                        + (lastConnectDiagnosis?.message ?? msg)
+                }
+            }
+        } else {
+            if exists {
+                runRcloneConfig(["config", "delete", target])
+            } else if targetCfg?["type"] != nil, targetCfg?["token"] == nil {
+                // rclone may leave a half-made remote without a token: remove it (it didn't exist before)
+                runRcloneConfig(["config", "delete", target])
+            }
+            if lastConnectFailure == nil {
+                if let d = Self.diagnoseGoogleError(connectLog, ownKey: ownKey) {
+                    lastConnectDiagnosis = d
+                    lastConnectFailure = d.message
+                } else {
+                    lastConnectFailure = L("浏览器里的授权没有完成（被取消、关掉了页面，或 Google 拒绝了）。",
+                                           "Authorization in the browser didn't complete (canceled, page closed, or Google refused).")
+                }
+            }
+        }
+        await refreshRemotes()
+        connecting = false
+        connectOwner = nil
+        connectPhase = ""
+        connectAuthURL = nil
+        connectStartedAt = nil
+        if ok {
+            defaultDestRemote = name
+            authProblem = nil
+            lastConnectDiagnosis = nil
+            scheduleSave()
+            // The new sign-in may be a different Google account: forget the cached email and look it up again
+            forgetAccountEmail(name)
+            refreshAccountEmails()
+            addLog(.success, L("已连接网盘：", "Connected: ") + name + (ownKey ? L("（你自己的通道）", " (your own key)") : ""))
+        } else {
+            addLog(.error, L("连接未完成：", "Connection did not complete: ") + (lastConnectFailure ?? "")
+                        + (exists ? L(" 原来的连接没有改动。", " The existing connection was left unchanged.") : ""))
+        }
+        completion(ok)
+    }
+
+    /// Answers a second caller while a sign-in is running, without touching the running sign-in's state:
+    /// the refusal is visible only inside this synchronous completion, then the previous values come back.
+    private func refuseConnect(_ message: String, completion: (Bool) -> Void) {
+        addLog(.warn, message)
+        let saved = (lastConnectFailure, lastConnectDiagnosis, lastConnectUnverifiedRemote, lastConnectDetail)
+        lastConnectFailure = message
+        lastConnectDiagnosis = nil
+        lastConnectUnverifiedRemote = nil
+        lastConnectDetail = nil
+        completion(false)
+        (lastConnectFailure, lastConnectDiagnosis, lastConnectUnverifiedRemote, lastConnectDetail) = saved
+    }
+
+    /// The sign-in link rclone prints: "go to the following link: http://127.0.0.1:53682/auth?state=…"
+    nonisolated static func parseAuthURL(_ text: String) -> URL? {
+        guard let re = try? NSRegularExpression(pattern: "https?://(?:127\\.0\\.0\\.1|localhost):[0-9]+/auth\\?state=[A-Za-z0-9_\\-]+"),
+              let m = re.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+              let r = Range(m.range, in: text) else { return nil }
+        return URL(string: String(text[r]))
+    }
+
+    /// SIGTERM, then SIGKILL if it is still alive 2 s later (only for a process we started)
+    private static func stopProcess(_ p: Process) {
+        guard p.isRunning else { return }
+        p.terminate()
+        let pid = p.processIdentifier
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak p] in
+            if let p, p.isRunning, p.processIdentifier == pid { kill(pid, SIGKILL) }
+        }
+    }
+
+    /// Stops the sign-in that is waiting for the browser.
+    /// `owner`: when given, only the sheet that started the sign-in can stop it (another sheet's Cancel is ignored).
+    /// `diagnosis`: what the user saw in the browser (picked from "Google shows an error page?"), reported as the failure.
+    /// Does nothing once rclone has finished and the connection is being tested (that step takes a few seconds).
+    func cancelConnect(owner: AnyObject? = nil, diagnosis: GoogleDiagnosis? = nil) {
+        guard connecting, let p = connectProcess, p.isRunning else { return }
+        if let owner, connectOwner !== owner { return }
+        lastConnectDiagnosis = diagnosis
+        lastConnectFailure = diagnosis?.message ?? L("已取消。", "Canceled.")
+        Self.stopProcess(p)
+        addLog(.warn, diagnosis.map { L("已停止等待登录：", "Stopped waiting for sign-in: ") + $0.title } ?? L("已取消连接", "Connection canceled"))
+    }
+
+    /// True while the sign-in started by `owner` is still waiting for the browser (its Cancel can stop it)
+    func isWaitingForBrowser(owner: AnyObject? = nil) -> Bool {
+        guard connecting, let p = connectProcess, p.isRunning else { return false }
+        return owner == nil || connectOwner === owner
     }
 
     /// 同步运行一个 rclone config 子命令（只改本地配置文件）
     @discardableResult
-    private func runRcloneConfig(_ args: [String]) -> Bool {
+    func runRcloneConfig(_ args: [String]) -> Bool {
         guard let rclonePath, let configPath else { return false }
         let p = Process()
         p.executableURL = URL(fileURLWithPath: rclonePath)
@@ -1644,14 +2021,23 @@ final class QueueEngine: ObservableObject {
 
     /// 把临时网盘（刚授权好的）的 client_id / secret / 令牌换进正式网盘。
     /// 正式网盘的名字和其他设置（共享盘、根目录等）都不变。换完要测试通过；不通过就自动还原成原来的凭据。
+    /// Refuses to move an own-key remote onto the shared key (empty client_id) unless `allowSharedKey`.
     /// `verify` 只在自检里替换（自检不连真实网盘）。
     func swapRemoteCredentials(from temp: String, into name: String,
-                               verify: ((String) async -> (Bool, String))? = nil) async -> Bool {
+                               verify: ((String) async -> (Bool, String))? = nil, allowSharedKey: Bool = false) async -> Bool {
         guard let client else { return false }
         guard let newCfg = try? await client.call("config/get", ["name": temp]),
               let oldCfg = try? await client.call("config/get", ["name": name]),
               newCfg["token"] != nil else {
             lastConnectFailure = L("读不到刚授权好的配置。", "Couldn't read the newly authorized config.")
+            return false
+        }
+        let oldID = ((oldCfg["client_id"] as? String) ?? "").trimmingCharacters(in: .whitespaces)
+        let newID = ((newCfg["client_id"] as? String) ?? "").trimmingCharacters(in: .whitespaces)
+        if !oldID.isEmpty, newID.isEmpty, !allowSharedKey {
+            _ = try? await client.call("config/delete", ["name": temp])
+            lastConnectFailure = L("「\(name)」用的是你自己的通道，CloudFerry 不会悄悄把它换回 rclone 公用通道。原来的连接没有改动。",
+                                   "“\(name)” uses your own key; CloudFerry won't quietly move it back to rclone's shared key. The existing connection is unchanged.")
             return false
         }
         backupRcloneConfig()
@@ -1679,11 +2065,13 @@ final class QueueEngine: ObservableObject {
         if !ok {
             _ = await apply(oldCfg)
             _ = try? await client.call("config/delete", ["name": temp])
-            lastConnectFailure = L("新通道测试没通过，已还原成原来的连接。", "The new connection failed its test; restored the previous one.") + "\n" + msg
+            lastConnectDiagnosis = Self.diagnoseGoogleError(msg, ownKey: !newID.isEmpty)
+            lastConnectFailure = L("新登录测试没通过，已还原成原来的连接。", "The new sign-in failed its test; restored the previous connection.")
+                + "\n" + (lastConnectDiagnosis?.message ?? msg)
             return false
         }
         _ = try? await client.call("config/delete", ["name": temp])
-        addLog(.success, L("已切换「\(name)」的登录凭据 · ", "Switched credentials for “\(name)” · ") + msg)
+        addLog(.success, L("已更新「\(name)」的登录凭据 · ", "Updated sign-in for “\(name)” · ") + msg)
         lastConnectDetail = msg
         return true
     }
@@ -1772,7 +2160,11 @@ final class QueueEngine: ObservableObject {
                 authProblem = nil
                 return (true, L("连接正常（该网盘不支持容量查询）", "OK (this remote doesn't report quota)"))
             }
-            return (false, L("连接失败：令牌可能过期，或 rclone 共享 key 已被 Google 停用。请重新连接；反复失败就改用自己的 client_id。\n", "Failed: token may be expired, or rclone's shared key was retired. Reconnect; if it keeps failing, use your own client_id.\n") + error.localizedDescription)
+            let raw = error.localizedDescription
+            if let d = Self.diagnoseGoogleError(raw, ownKey: remote(named: name)?.usesOwnClient) {
+                return (false, d.message + "\n" + raw)
+            }
+            return (false, L("连接失败：", "Connection failed: ") + raw)
         }
     }
 
@@ -1805,6 +2197,7 @@ final class QueueEngine: ObservableObject {
         p.arguments = ["config", "delete", name, "--config", configPath]
         try? p.run(); p.waitUntilExit()
         if defaultDestRemote == name { defaultDestRemote = nil }
+        forgetAccountEmail(name)
         addLog(.info, L("已删除网盘配置：", "Removed remote: ") + name)
         Task { await refreshRemotes() }
     }
@@ -1816,60 +2209,8 @@ final class QueueEngine: ObservableObject {
     /// full = 逐个哈希比对（会把来源完整读一遍，较慢）；否则只核对文件清单和大小（很快）。
     /// 注：rclone 上传时本来就会对每个文件做 MD5 校验，所以「快速核对」主要确认没有漏传。
     func verify(_ id: UUID, full: Bool = true, automatic: Bool = false) {
-        guard let job = jobs.first(where: { $0.id == id }) ?? history.first(where: { $0.id == id }),
-              let rclonePath, let configPath else { return }
-        guard !verifyingJobs.contains(id) else { return }
-        verifyingJobs.insert(id)
-        let mode = full ? L("完整哈希比对", "full hash compare") : L("快速核对文件清单和大小", "quick file-list & size check")
-        addLog(.info, (automatic ? L("自动校验：", "Auto-verify: ") : L("开始校验：", "Verifying: ")) + job.sourceLabel + "（\(mode)）")
-        var args = ["check", job.sourceFs, job.destFs, "--one-way", "--config", configPath, "--checkers", "16"]
-        if !full { args.append("--size-only") }
-        if let names = job.includeFiles {
-            let keep = job.settings.excludeSystemJunk ? names.filter { !Self.isJunkName($0) } : names
-            if let list = writeFileList(for: job, names: keep) { args += ["--files-from-raw", list.path] }
-        } else if job.isSingleFile != true {
-            for r in excludeRules(job.settings) { args += ["--exclude", r] }
-        }
-        let label = job.sourceLabel
-        let isUpload = job.direction == .upload
-        Task.detached { [weak self] in
-            let (ok, out): (Bool, String) = {
-                let p = Process()
-                p.executableURL = URL(fileURLWithPath: rclonePath)
-                p.arguments = args
-                let pipe = Pipe(); p.standardOutput = pipe; p.standardError = pipe
-                do {
-                    try p.run()
-                    let data = pipe.fileHandleForReading.readDataToEndOfFile()
-                    p.waitUntilExit()
-                    return (p.terminationStatus == 0, String(data: data, encoding: .utf8) ?? "")
-                } catch { return (false, error.localizedDescription) }
-            }()
-            let summary = QueueEngine.summarizeCheck(out)
-            await MainActor.run {
-                guard let self else { return }
-                self.verifyingJobs.remove(id)
-                let note = (ok ? "✓ " : "✗ ") + summary + " · " + (full ? L("完整哈希", "full hash") : L("快速核对", "quick check"))
-                if let i = self.jobs.firstIndex(where: { $0.id == id }) {
-                    if ok { self.jobs[i].verified = true }
-                    self.jobs[i].verifyNote = note
-                    self.recordHistory(self.jobs[i])
-                } else if let h = self.history.firstIndex(where: { $0.id == id }) {
-                    if ok { self.history[h].verified = true }
-                    self.history[h].verifyNote = note
-                    self.scheduleHistorySave()
-                }
-                self.scheduleSave()
-                if ok {
-                    let tail = isUpload ? L(" 与网盘一致，可放心格式化储存卡", " matches the cloud — safe to format the card") : L(" 校验一致", " matches")
-                    self.addLog(.success, L("校验通过：", "Verified: ") + label + tail + "（\(summary)）")
-                    if !automatic { self.notify(L("校验通过", "Verified"), label + L(" 校验一致", " matches")) }
-                } else {
-                    self.addLog(.error, L("校验发现差异：", "Verify found differences: ") + "\(label) — \(summary)")
-                    self.notify(L("校验发现差异", "Verify found differences"), label + " — " + summary)
-                }
-            }
-        }
+        // Serial queue through the engine (operations/check): progress, cancel, keep-awake, resumes after relaunch
+        enqueueVerify(id, full: full, automatic: automatic)
     }
 
     /// 从 rclone check 输出里提取“N 个一致 / N 个缺失 / N 处差异”
@@ -1912,11 +2253,16 @@ final class QueueEngine: ObservableObject {
         let persistJobs = jobs.map { j -> TransferJob in
             var c = j
             if c.status == .running { c.status = .queued; c.jobid = nil }
+            // v1.4: older CloudFerry builds can't read "waitingForCard" (they'd set the whole queue aside): store it as paused + flag
+            if c.status == .waitingForCard { c.status = .paused; c.savedWaitingForCard = true }
             return c
         }
         let st = PersistState(settings: settings, jobs: persistJobs, selectedPresetID: selectedPresetID,
                               defaultDestRemote: defaultDestRemote, defaultDestPath: defaultDestPath,
-                              dailyCapUntil: dailyCapUntil, dailyUploads: dailyUploads)
+                              dailyCapUntil: dailyCapUntil, dailyUploads: [Self.dayKey(Date()): todayUploaded],
+                              globalPaused: globalPaused ? true : nil, pausedUntil: pausedUntil,
+                              speedLimitMBps: speedLimitMBps, storageFullSince: storageFullSince,
+                              live: livePersist())
         if let data = try? JSONEncoder().encode(st) {
             try? data.write(to: AppPaths.stateFile, options: .atomic)
         }
@@ -1935,12 +2281,23 @@ final class QueueEngine: ObservableObject {
         selectedPresetID = st.selectedPresetID
         defaultDestRemote = st.defaultDestRemote
         defaultDestPath = st.defaultDestPath
-        dailyCapUntil = st.dailyCapUntil
-        dailyUploads = st.dailyUploads ?? [:]
+        restoreLive(from: st)   // migrates the v1.3 global cap pause + per-day counter
+        globalPaused = st.globalPaused ?? false
+        pausedUntil = globalPaused ? st.pausedUntil : nil
+        speedLimitMBps = st.speedLimitMBps
+        storageFullSince = st.storageFullSince
         // 恢复：把“运行中”重置为排队以便自动续传；用户手动暂停的保持暂停
         jobs = st.jobs.map { j in
             var c = j
             if c.status == .running { c.status = .queued; c.jobid = nil }
+            if c.savedWaitingForCard == true { c.status = c.status == .paused ? .waitingForCard : c.status; c.savedWaitingForCard = nil }
+            c.migrateLegacyVerify()   // v1.4: a failed check recorded by v1.3 must not read as "verified"
+            // v1.4: failures saved by v1.3 have no errorKind: classify their message, so the row names the real cause
+            // ("Source not found" when the card was out) and a card task can resume when its card comes back
+            if c.status == .failed, c.errorKind == nil, let e = c.error, !e.isEmpty {
+                c.errorKind = (e.hasPrefix("找不到来源") || e.hasPrefix("Source not found")) ? .sourceMissing
+                    : Self.classifyJobError(e, direction: c.direction, destIsLocal: c.destIsLocal, networkUp: true, sourceIsLocal: c.sourceIsLocal)
+            }
             return c
         }
         // 旧版本留下的几百个单文件任务：合并成按文件夹的任务（并行传，队列也不会卡）

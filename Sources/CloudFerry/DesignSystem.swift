@@ -360,10 +360,10 @@ enum AppTheme: String, CaseIterable {
     static var current: AppTheme {
         get {
             if let env = ProcessInfo.processInfo.environment["CLOUDFERRY_THEME"], let t = AppTheme(rawValue: env) { return t }
-            return UserDefaults.standard.string(forKey: "cf.theme").flatMap(AppTheme.init(rawValue:)) ?? .dark
+            return Prefs.string(forKey: "cf.theme").flatMap(AppTheme.init(rawValue:)) ?? .dark
         }
         set {
-            UserDefaults.standard.set(newValue.rawValue, forKey: "cf.theme")
+            Prefs.set(newValue.rawValue, forKey: "cf.theme")
             MainActor.assumeIsolated { apply() }
             NotificationCenter.default.post(name: .cfThemeChanged, object: nil)
         }
@@ -559,7 +559,7 @@ final class ThemeSwatch: NSView {
 final class TipsCard: ThemedBox {
     private let text = makeLabel("", multiline: true)
     private var tips: [String] = []
-    private var index: Int = UserDefaults.standard.integer(forKey: "cf.tipIndex")
+    private var index: Int = Prefs.integer(forKey: "cf.tipIndex")
     var onClose: (() -> Void)?
 
     init(tips: [String]) {
@@ -593,7 +593,7 @@ final class TipsCard: ThemedBox {
     }
     private func advance() {
         index += 1
-        UserDefaults.standard.set(index, forKey: "cf.tipIndex")
+        Prefs.set(index, forKey: "cf.tipIndex")
         show()
         fadeIn(text, duration: 0.25)
     }

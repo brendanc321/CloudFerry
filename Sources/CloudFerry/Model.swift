@@ -259,8 +259,16 @@ struct VolumeInfo: Identifiable, Equatable {
     let total: Int64
     let free: Int64
     var uuid: String? = nil
+    /// What kind of drive this is (camera card vs. other drive). Disk images, network shares and
+    /// Time Machine disks are never listed at all.
+    var kind: VolumeKind = .drive
+    /// Recognised camera card layout (Sony XAVC, Canon Cinema, DCIM…), from top-level folder names only
+    var format: CardFormat? = nil
     var id: String { url.path }
     var used: Int64 { max(total - free, 0) }
+    var isCameraCard: Bool { kind == .cameraCard }
+    /// Stable identity for comparisons. Never compare VolumeInfo with == (it includes the free space).
+    var identity: String { uuid ?? "path:" + url.path }
 }
 
 /// 来源所在的外接卷（储存卡/SSD）信息，用于自动命名备份文件夹、识别“这张卡备份过没有”
@@ -272,6 +280,8 @@ struct SourceVolume {
 
     /// 只读取卷的元数据（名称/UUID/是否外接），不读取卡里的任何文件内容
     static func of(_ url: URL) -> SourceVolume? {
+        // Test runs: folders listed in CLOUDFERRY_FAKE_CARDS behave like camera cards
+        if let fake = FakeCards.card(containing: url) { return fake }
         let keys: Set<URLResourceKey> = [.volumeURLKey, .volumeNameKey, .volumeUUIDStringKey,
                                          .volumeIsInternalKey, .volumeIsRemovableKey, .volumeIsEjectableKey]
         guard let rv = try? url.resourceValues(forKeys: keys), let root = rv.volume else { return nil }
@@ -293,6 +303,7 @@ enum JobStatus: String, Codable {
     case canceled        // 已取消
     case waitingDailyCap // 触发每日上限，等待自动续传
     case waitingRetry    // 网络等临时错误，稍后自动重试
+    case waitingForCard  // the task's card is unplugged (or a different card sits at its path); resumes when that card is back
 
     var label: String {
         switch self {
@@ -304,7 +315,13 @@ enum JobStatus: String, Codable {
         case .canceled: return L("已取消", "Canceled")
         case .waitingDailyCap: return L("达每日上限·待续传", "Daily cap · will resume")
         case .waitingRetry: return L("稍后自动重试", "Retrying soon")
+        case .waitingForCard: return L("等待插卡", "Waiting for card")
         }
+    }
+    /// A status written by a newer build decodes as `.paused` (never starts by itself) instead of making the whole queue unreadable.
+    init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = JobStatus(rawValue: raw) ?? .paused
     }
     var isActive: Bool { self == .running }
     var isTerminal: Bool { self == .completed || self == .canceled }
@@ -354,6 +371,45 @@ struct TransferJob: Identifiable, Codable, Equatable {
     /// 同一个文件夹里一次拖入的多个文件：合并成一个任务，只传这些文件（rclone --files-from-raw），可以并行传。
     /// 以前每个文件一个任务，只能一个一个排队传，几百个文件时界面也会卡。
     var includeFiles: [String]? = nil
+
+    // v1.4 (all optional so older state.json / history.json still decode)
+    var presetID: String? = nil          // preset chosen for this task from its row menu (nil = derive from settings)
+    var volumeTotal: Int64? = nil        // card capacity: identifies the card when it has no volume UUID
+    var volumeRoot: String? = nil        // where the card was mounted when last seen (rewritten if it comes back at another path)
+    var volumeLastSeen: Date? = nil      // last time the card was seen mounted (shown while waiting for it)
+    var verifyMode: String? = nil        // latest check: "quick" (file list + sizes) or "full" (hashes)
+    var verifiedAt: Date? = nil          // when the latest check finished
+    var verifyState: VerifyState? = nil  // result of the latest check (nil on records made before v1.4)
+    var verifyPending: Bool? = nil       // a check was requested but hasn't finished (resumes after relaunch / when the card is back)
+    var verifyPendingFull: Bool? = nil   // …and whether it was a full hash check
+    var verifyNeedsCardSince: Date? = nil // when the pending check started waiting for its card
+    var errorKind: JobErrorKind? = nil   // plain-language class of the last error
+    var failedFiles: [String]? = nil     // files that failed in the last run (relative to the source folder)
+    var pausedByGlobal: Bool? = nil      // paused by "Pause all" (Resume all only resumes these)
+    var presetPinned: Bool? = nil        // the user picked this task's preset from its row menu: "Apply current settings" leaves it alone
+    /// state.json stores a waiting-for-card task as "paused" plus this flag, so an older CloudFerry (which doesn't know
+    /// `waitingForCard`) still reads the queue and keeps the task paused instead of discarding the whole file.
+    var savedWaitingForCard: Bool? = nil
+
+    // v1.4 card ingest (all optional so old state.json / history.json still decode)
+    var shootDate: String? = nil         // recording day of the shoot, yyyy-MM-dd
+    var project: String? = nil           // project / subject
+    var shoot: String? = nil             // sub-shoot (optional)
+    var camera: String? = nil            // camera position, e.g. "Cam A"
+    /// The cloud folder that corresponds to the card root ("remote:root/…/Cam A"). Used to keep
+    /// different cards out of each other's folders.
+    var cardFolder: String? = nil
+    /// true = the whole card was backed up; false = only some of its files (never "safe to format")
+    var wholeCard: Bool? = nil
+
+    /// Whether this job backed up an entire card (not a few clips or a subfolder).
+    /// v1.4 merge: one answer for ingest and the jobs safety model: `coversWholeCard` (JobErrors.swift), which
+    /// also honours an explicit `wholeCard == false` from the import sheet.
+    var isWholeCardBackup: Bool { direction == .upload && coversWholeCard }
+    /// "2026-11-25 · Brand Film · Interview · Cam A" (empty when not a named card backup)
+    var shootLine: String {
+        [shootDate, project, shoot, camera].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+    }
 
     /// stats 分组名
     var group: String { "cf-" + id.uuidString.prefix(8).lowercased() }

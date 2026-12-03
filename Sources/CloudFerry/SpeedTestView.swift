@@ -56,7 +56,15 @@ final class SpeedTestVC: NSViewController, Refreshable {
         targetPopup.addItems(withTitles: engine.remotes.map { "\($0.name) · \($0.typeLabel)" })
         if let current, targetPopup.itemTitles.contains(current) { targetPopup.selectItem(withTitle: current) }
         else if let d = engine.defaultDestRemote, let i = engine.remotes.firstIndex(where: { $0.name == d }) { targetPopup.selectItem(at: i) }
-        runButton.isEnabled = !engine.remotes.isEmpty && engine.ready && !tester.running
+        runButton.isEnabled = !engine.remotes.isEmpty && engine.ready && !tester.running && engine.activeJob == nil
+        runButton.toolTip = engine.activeJob != nil ? L("正在传输。先暂停队列再测速（测速要独占网络才准）。", "A transfer is running. Pause the queue to test (the test needs the line to itself).") : nil
+        if engine.activeJob != nil && !tester.running {
+            statusLabel.stringValue = L("正在传输，先暂停队列再测速。", "A transfer is running — pause the queue to test.")
+            statusLabel.textColor = .secondaryLabelColor
+            statusLabel.isHidden = false
+        } else if !tester.running && tester.error == nil && statusLabel.stringValue.hasPrefix(L("正在传输", "A transfer")) {
+            statusLabel.stringValue = ""; statusLabel.isHidden = true
+        }
     }
 
     private func run() {
@@ -68,7 +76,7 @@ final class SpeedTestVC: NSViewController, Refreshable {
         statusLabel.stringValue = tester.running ? tester.phaseText : (tester.error.map { "✕ " + $0 } ?? "")
         statusLabel.textColor = tester.error != nil && !tester.running ? .systemRed : .secondaryLabelColor
         statusLabel.isHidden = statusLabel.stringValue.isEmpty
-        runButton.isEnabled = !tester.running && !engine.remotes.isEmpty
+        runButton.isEnabled = !tester.running && !engine.remotes.isEmpty && engine.activeJob == nil
         runButton.setTitle(tester.running ? L("测速中…", "Testing…") : L("开始测速", "Start test"))
 
         resultBox.arrangedSubviews.forEach { $0.removeFromSuperview() }

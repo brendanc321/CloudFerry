@@ -13,11 +13,14 @@
   <a href="https://github.com/brendanc321/CloudFerry/releases/latest"><b>⬇︎ Download CloudFerry for Mac (free)</b></a>
   &nbsp;·&nbsp; macOS 13+ · Apple Silicon · MIT License
   &nbsp;·&nbsp; <a href="https://brendanc321.github.io/cloudferry-site/">Website</a>
+  &nbsp;·&nbsp; <a href="#getting-started">Getting started</a>
 </p>
 
 <p align="center">
   <img src="docs/screenshots/transfers-dark.png" width="880" alt="CloudFerry uploading to Google Drive at full speed with a live throughput monitor">
 </p>
+
+> **New in 1.4.0:** a guided first-run setup, card backups named by shoot, project and camera, back up just part of a card, a "safe to format" you can trust, uploads that pick up again when you re-insert a card, folder sizes in Browse, a live speed limit and Check for Updates. [See what's new](https://github.com/brendanc321/CloudFerry/releases/tag/v1.4.0).
 
 ---
 
@@ -30,19 +33,66 @@
   - The official app keeps a local cache that often shows up as tens or hundreds of GB of mysterious **"System Data"** in Storage settings.
   - CloudFerry stores nothing: no sync, no cache, files stream straight to and from the cloud.
 - 🧩 **"My download came as 12 zip files."** Drag the folder to Finder instead. It arrives as a folder, at full speed.
-- 🖱 **"Managing files in a browser tab is painful."** You get a Finder-style window with thumbnails, Quick Look and drag & drop.
-- 😵 **"Did everything actually upload?"** Every file is verified, with a "safe to format" badge.
+- 🖱 **"Managing files in a browser tab is painful."** You get a Finder-style window with thumbnails, Quick Look, folder sizes and drag & drop.
+- 🗂 **"Which shoot was `EOS_DIGITAL_3` again?"** CloudFerry asks for the shoot date, project and camera as you plug a card in, and files it under a name you'll recognise next year.
+- 😵 **"Did everything actually upload? Can I format this card?"** Every file is checked. **"Safe to format"** only appears when the whole card was backed up and the check passed.
 
 **CloudFerry fixes all of it, and lets you use Google Drive the way you use Finder.** ⚡ [Run the live speed check](https://brendanc321.github.io/cloudferry-site/#speedcheck) to see what parallel transfers can do on your connection.
 
-**CloudFerry is a free, open-source Google Drive client for macOS that's built for speed.** It moves files to and from Google Drive with **up to 32 parallel transfers** and **multi-threaded downloads**, so it can **max out a gigabit (or faster) home connection**. There's no syncing, no local cache and no Terminal.
+**CloudFerry is a free, open-source Google Drive client for macOS that's built for speed.** It moves files to and from Google Drive with **up to 32 parallel transfers** and **multi-threaded downloads**, so it can **max out a gigabit (or faster) home connection**. There's no syncing and no local cache, and connecting Google Drive needs no Terminal.
 
 On top of that you get:
-- a **Finder-style Google Drive browser** with photo and video thumbnails, Quick Look and video streaming;
+- a **Finder-style Google Drive browser** with photo and video thumbnails, Quick Look, video streaming and folder sizes;
 - **Shared with me** and **link sharing** built in;
-- a "set it and forget it" **backup queue** for SD cards, SSDs and huge folders that verifies every file when it's done.
+- a **camera-card import window** that names each backup by shoot date, project and camera, and lets you back up the whole card or just the clips you pick;
+- a "set it and forget it" **backup queue** for SD cards, SSDs and huge folders that checks every file when it's done.
 
 Under the hood CloudFerry drives [rclone](https://rclone.org), the battle-tested open-source engine for cloud storage. So it also works with **Dropbox, OneDrive, Amazon S3, Backblaze B2, Cloudflare R2, SFTP and 70+ other clouds**, all through a native Mac interface.
+
+## Getting started
+
+<a id="install"></a>
+
+### 1. Install
+
+1. Download **`CloudFerry-x.y.z-arm64.dmg`** from the [latest release](https://github.com/brendanc321/CloudFerry/releases/latest).
+2. Open it and drag **CloudFerry** into **Applications**. (If you open CloudFerry straight from the disk image instead, it offers to move itself into Applications.)
+3. **First launch.** CloudFerry is free and open source, but it isn't notarized by Apple (that requires a paid developer account), so macOS blocks it the first time:
+   - Open CloudFerry once. When macOS says it can't verify the app, click **Done**.
+   - Go to **System Settings → Privacy & Security**, scroll down to *"CloudFerry was blocked…"*, click **Open Anyway** and confirm.
+   - *Or* run once in Terminal:
+     ```bash
+     xattr -dr com.apple.quarantine /Applications/CloudFerry.app
+     ```
+
+**Requirements:** macOS 13 Ventura or later on Apple Silicon (M1 or newer). rclone is built in, so there's nothing else to install.
+
+### 2. Connect Google Drive (first-run setup)
+
+The first time CloudFerry opens, a short setup walks you through it: **Welcome → choose how to connect → sign in to Google in your browser → pick the backup folder → ready.** CloudFerry only says "connected" after a real test passes, and it shows which Google account it connected to. You can reopen the setup any time from **CloudFerry → Set Up Google Drive…**.
+
+There are two ways to connect. Either way your files go to **your own** Google Drive.
+
+|  | **Quick start** | **Your own Google key** |
+|---|---|---|
+| Setup | About 1 minute: just sign in in your browser | About 5 minutes, once, free: an in-app checklist walks you through Google Cloud |
+| How it works | Uses rclone's built-in key, which is shared by every rclone user | Uses a key under your own Google account that only you use |
+| Speed & reliability | Google throttles the shared key, and could switch it off at any time | No throttling shared with other apps; thumbnails and sharing work best |
+| Choose it when | You want to try CloudFerry, or move a few files today | You back up cards regularly, move hundreds of GB, or keep seeing rate-limit errors |
+
+You can start with Quick start and switch later from **Remotes → Use my own key…**. Your files, queue and history stay as they are. Step by step: **[Set up your own Google key](docs/setup-google.md)**.
+
+### 3. Back up a card or folder
+
+- **Camera card:** plug it in. The **Back up cards** window asks for the shoot date (read from the clips), the project and the camera, and shows exactly which folder each card will go to. Click **Start backup** and walk away.
+- **Anything else:** drag folders or files onto the window, the Dock icon, or any folder in **Browse**.
+- Format a card only once it says **Verified · safe to format**.
+
+### 4. Browse and download
+
+Open **Browse** to see your Drive like Finder. Drag files or folders to Finder to download them, or right-click → *Download to…*. To go faster, pick a preset in **Settings** or run **Speed test**.
+
+More detail: **[Getting started guide](docs/getting-started.md)** · **[Troubleshooting](#troubleshooting)**
 
 ## Why CloudFerry?
 
@@ -51,29 +101,34 @@ Under the hood CloudFerry drives [rclone](https://rclone.org), the battle-tested
   - Upload chunk sizes and buffers are tuned for Google Drive.
   - A built-in speed test measures your real line and recommends the best settings.
 - 💾 **No sync, no cache, no wasted disk space.** Files stream directly between your disk and Google Drive. Back up a 1 TB card from a laptop with 50 GB free.
+- 🎬 **Card backups that make sense.**
+  - Folders named by shoot date, project and camera, with the card's own structure kept inside.
+  - A second card from the same camera goes into `Card 2`, never on top of the first.
+  - Back up the whole card, or just the clips you choose.
 - 🗂 **A real file manager for Google Drive:**
   - icon or list view with thumbnails;
   - Space-bar Quick Look and video streaming;
   - drag & drop to upload, download or move;
-  - rename, new folder, folder sizes, Trash.
+  - folder sizes worked out for you, rename, new folder, Trash.
 - 🤝 **Sharing built in:**
   - Shared with me;
   - open any Google Drive link a friend sends you;
   - share by link or email, and see and remove who has access.
 - 🌙 **Set it and forget it.**
-  - Queue several drives and leave it overnight. CloudFerry handles Google's 750 GB/day upload cap by itself (pauses, then resumes the next day).
-  - It retries network errors and resumes after a crash or reboot.
-  - It **verifies every file** when it's done.
+  - Queue several drives and leave it overnight. CloudFerry handles Google's 750 GB/day upload cap by itself: it pauses uploads to that account, then picks up again on its own.
+  - Pull a card out by mistake and the task waits for that exact card. Plug it back in and it continues without re-sending finished files.
+  - It retries network errors, resumes after a crash or reboot, and **checks every file** when it's done.
 - 🔒 **Private by design.** There are no servers, no accounts and no telemetry. Your Google sign-in never leaves your Mac.
 - ✨ **Native and beautiful.**
   - Swift + AppKit, menu bar panel and Dock progress;
+  - a floating glass sidebar on macOS 26;
   - Light, Dark and **Liquid Glass** themes;
   - English and Simplified Chinese.
 
 ## Who is it for?
 
 Anyone who moves **a lot of data** in or out of Google Drive:
-- **Photographers & filmmakers:** back up memory cards and SSDs straight to Drive, with a "safe to format" check.
+- **Photographers & filmmakers:** back up memory cards and SSDs straight to Drive, named by shoot and camera, with a "safe to format" check.
 - **Video editors, music producers, 3D artists:** upload project folders and multi-gigabyte renders without babysitting a browser tab.
 - **Anyone downloading big shared folders:** clients, collaborators or friends sending you a Drive link. Grab the whole folder at full speed.
 - **Families & home users:** get years of photo libraries off old drives and into the cloud.
@@ -86,19 +141,50 @@ Anyone who moves **a lot of data** in or out of Google Drive:
   - up to 32 parallel file transfers;
   - parallel streams for large downloads;
   - tunable chunk size, buffers and API request rate.
-- **One-click presets:** Balanced, *many small files* (photo cards), *single huge file* (video), *overnight multi-drive*.
+- **One-click presets:** Balanced, *many small files* (photo cards), *single huge file* (video), *overnight multi-drive*. You can give a single queued task its own preset from its right-click menu.
 - **Speed test** against your real cloud, with recommended settings.
-- **Bandwidth limit with a schedule** (e.g. slow during the day, full speed at night).
+- **Live speed limit (new in 1.4):** a **Speed** menu in the Transfers header and the menu bar: Full speed, 50, 20 or 5 MB/s, *Pause for 1 hour* or *Pause until 23:00*. It applies right away to running transfers, a "Limited to 20 MB/s" chip shows where the speed is displayed, and it's remembered after a restart.
+- **Bandwidth schedule** (e.g. slow during the day, full speed at night).
 - **Skips system junk** (`.DS_Store`, `.Spotlight-V100`, `._*` …) and supports custom filters.
+
+### Camera cards (new in 1.4)
+- **Name the shoot, not the card.** Insert a card (or drop it on the window) and the **Back up cards** window asks for:
+  - the **shoot date**, read from the clips' recording date (it tells you when footage spans several days);
+  - the **project** and an optional **sub-shoot**;
+  - a **camera** name for each card ("Cam A"), with a *Same as last card* shortcut.
+- A live preview shows exactly where each card goes, for example `2026.11.25 Brand Film/Day 2/Cam A/`, with the card's own structure (`PRIVATE/M4ROOT/CLIP`, `DCIM` …) kept inside.
+- **No mix-ups:**
+  - a second card from the same camera goes into `Cam A/Card 2`, never into the first card's folder;
+  - a camera folder already in Drive that CloudFerry doesn't know about is compared with the card first, and goes to `Card 2` if the files differ;
+  - if an upload would replace a different file that's already in Drive, the old copy is moved to `_CloudFerry-replaced` instead of being lost.
+- **Your layout, your way:** pick a layout in **Settings → Card backups** (*Date Project / Shoot / Camera*, *Project / Date Shoot / Camera*, or **Classic: CardName_date**, the 1.3 behaviour), or edit the template with `{date}` `{project}` `{shoot}` `{camera}` `{card}`. Three date formats.
+- **Remembers cards and cameras.** Re-insert a card and the window fills itself in. The same card goes back to its own folder and only uploads what's new.
+- **Back up part of a card.** Click **Choose…** to pick clips by type (Video, RAW, Photos, Audio, Proxies), by shooting day, or by folder:
+  - sidecar files (XML, thumbnails, XMP) and the card's index files always come along;
+  - many multi-file recordings (Panasonic P2, GoPro chapters, RED, CinemaDNG sequences …) stay together as one choice;
+  - partial backups are marked **Partly backed up** and never say "safe to format".
+- Recognises Sony, Canon, Panasonic (incl. P2), AVCHD, RED, Blackmagic and any `DCIM` card. Disk images, network shares and Time Machine disks aren't offered for backup.
+- **Eject** cards from CloudFerry, optionally automatically once they're verified, and mute a drive with *Never offer for this drive*.
+
+<p align="center">
+  <img src="docs/screenshots/card-import-dark.png" width="640" alt="CloudFerry Back up cards window: shoot date, project and camera per card, with a second Cam A card filed under Card 2">
+</p>
 
 ### Google Drive browser (Finder-style)
 - **Thumbnails** for photos and videos (with video duration), in icon or list view, with adjustable size.
-- **Quick Look** (Space): view images and **stream videos without downloading**; scrubbing works.
+- **Quick Look** (Space): view images and **stream videos without downloading**; scrubbing works. Camera formats that can't play in the app (MXF, BRAW, R3D …) show a poster, the file's details, and Download / Open in Google Drive buttons.
+- **Folder sizes, automatically (new in 1.4):**
+  - worked out in the background when you open a folder, and remembered after a restart;
+  - shown with their age ("≈ 3 h ago") and refreshed quietly;
+  - while a backup is running, sizing waits so it doesn't slow the upload (*Calculate now* if you need a number);
+  - switch it off with *Calculate folder sizes automatically* in the "…" menu.
 - **Drag & drop:**
   - drop from Finder to **upload**;
   - drag to Finder to **download**;
-  - drop onto a folder to **move**.
-- Rename, new folder, calculate folder size, Get Info, copy path, open in Google Drive on the web, move to Drive Trash.
+  - drop onto a folder, a breadcrumb or a sidebar place to **move** (hold the drag to spring it open).
+- Your selection stays put through refreshes, re-sorting and view switches. The delete prompt names what will be deleted and how big it is.
+- Right-click any folder → **Use as backup destination**. **Recent backups** in the sidebar jump to where your last backups went.
+- Rename, new folder, Get Info, copy path, open in Google Drive on the web, move to Drive Trash.
 - Back / forward, clickable path bar, search, sort, keyboard shortcuts (⌘[ ⌘] ⌘↑ ⌘I ⇧⌘N ⌘⌫).
 
 ### Sharing
@@ -109,26 +195,46 @@ Anyone who moves **a lot of data** in or out of Google Drive:
   - see who has access, remove them, copy the link.
 
 ### Backup & safety
-- **Drop a drive, it's on its way:** drag cards, folders or files onto the window or the Dock icon, or let CloudFerry **auto-detect** cards when you plug them in.
-- **No overwrites:** each card goes into its own `CardName_date` folder. Backing up the same card again the same day only uploads what's new.
-- **Verification** after every upload, with a "Verified, safe to format" badge.
-- **Google Drive's 750 GB/day limit** is detected and handled automatically.
-- **Auto-retry** (2 / 10 / 30 min), single-task pause, drag-to-reorder queue, resume after crash, keeps the Mac awake.
+- **Drop a drive, it's on its way:** drag cards, folders or files onto the window or the Dock icon. Camera cards open the **Back up cards** window; other drives, folders and files are added to the queue.
+- **A "safe to format" you can trust (new in 1.4).** It only appears when the **whole card** was backed up and the **latest check passed**. A failed check is always shown, and partial backups never get the badge. Records from older versions that had a failed check are corrected on first launch.
+- **Checks that don't get lost.** Every upload is checked against Drive (file list and sizes; a full hash compare is available too). Checks run one at a time in the background, with progress and Cancel, and pick up again after a relaunch. If the card isn't plugged in, the task says **Insert card to verify** and checks by itself when the card is back.
+- **Cards are recognised by identity, not by name (new in 1.4).** Pull a card mid-upload and the task waits for it ("Insert card 'Untitled' (64 GB)…"). Re-insert it, even at a different mount point, and it continues without re-sending finished files. A different card with the same name is never uploaded by mistake.
+- **Errors in plain language, each with one fix button (new in 1.4):**
+  - macOS blocked access → **Open Privacy Settings**;
+  - a card that can't be read → "Do NOT format";
+  - offline → continues when the network is back;
+  - Drive full → the queue pauses, with **Open Drive Trash** and **Resume**;
+  - some files failed → **Retry just the failed files**;
+  - a read-only shared folder or a missing destination, explained;
+  - the raw error is one click away under **Details** / **Copy details**.
+- **Google Drive's 750 GB/day limit** is detected and handled automatically, per account. Downloads keep going while uploads wait.
+- **Auto-retry** (2 / 10 / 30 min), single-task pause, drag-to-reorder queue, resume after crash, keeps the Mac awake. Pause, cancel and remove never trip over a transfer that's just starting.
 
 ### Monitoring
 - **Live monitor:**
   - speed in MB/s and Mbps, with an LED throughput meter (1 / 5 min);
-  - average, peak, active connections, ETA and finish time.
+  - average, peak, active connections, ETA and an **"all done ≈ 15:36"** forecast, plus "starts ≈" on each waiting task;
+  - the speed and ETA drop to idle the moment nothing is transferring, so they never freeze on the last number.
+- **"All done" summary (new in 1.4):** when the queue finishes you get one card with how much moved, how long it took, average and peak speed, which cards are verified and safe to format, and anything that needs attention (with **Retry failed**). One notification for the whole queue, not one per task.
+- **Tidy queue:** *Retry failed (N)*, *Clear finished* (keeps failed tasks unless you say otherwise), and shortcuts ⌥⌘P (pause all), ⇧⌘R (retry failed), ⌘⌫ (clear finished).
 - **Per-file view:** every file in flight with progress and speed, plus recently finished files including failures.
-- **Menu bar panel**, **Dock badge** and notifications.
-- **History** of every transfer (CSV export) and readable **logs**.
+- **Menu bar panel**, **Dock badge** and notifications. Sizes are shown like Finder does (750 GB = 750,000,000,000 bytes).
+- **History** of every transfer, with shoot details and check results (CSV export), and readable **logs**.
 
 ### Clouds & accounts
 - **Google Drive:**
-  - one-click sign-in in your browser;
-  - a **wizard to use your own Google OAuth client**, for higher limits and better reliability;
-  - safe credential switching that never loses your working login.
-- **Any rclone remote:** Dropbox, OneDrive, S3, B2, R2, SFTP, WebDAV, pCloud, Box and more. Cloud-to-cloud copies are supported too.
+  - a **first-run setup** with Quick start or your own Google key (see [Getting started](#getting-started));
+  - a **6-step checklist for your own Google key**: each Google Cloud step has a button that opens the right page, and the downloaded `client_secret_….json` is picked up from Downloads automatically;
+  - sign-in errors explained in plain words, each with a fix;
+  - safe switching: a new sign-in goes to a temporary connection and only replaces the old one after a test passes. **Re-authorize…** keeps your own key and never quietly falls back to the shared one;
+  - the connected Google account is shown on each Drive.
+- **Any rclone remote:** Dropbox, OneDrive, S3, B2, R2, SFTP, WebDAV, pCloud, Box and more, via **Remotes → Add a cloud**. Cloud-to-cloud copies are supported too.
+
+### App & updates (new in 1.4)
+- **Check for Updates…** (CloudFerry menu, menu bar, ⌘K) sends one anonymous request to GitHub and shows the release notes. **Download** opens the release page; CloudFerry never downloads or installs anything by itself. An optional weekly check is off by default, and you can skip a version.
+- **Move to Applications:** opened straight from the disk image, CloudFerry offers once to move itself into Applications. An older copy goes to the Trash (so you can put it back), and the disk image can be ejected for you.
+- **Help / About** has a Getting started list, a Troubleshooting list with fix buttons, **Copy diagnostics** and **Report a problem**.
+- The interface follows your Mac's language (English or Simplified Chinese) until you pick one.
 
 <p align="center">
   <img src="docs/screenshots/browse-dark.png" width="880" alt="Google Drive browser for Mac with photo thumbnails, Finder-style">
@@ -148,35 +254,42 @@ Anyone who moves **a lot of data** in or out of Google Drive:
 | Tunable parallel transfers (up to 32) and multi-threaded downloads | ✅ | ❌ | ❌ | ✅ |
 | Upload queue that survives restarts and handles the 750 GB/day cap | ✅ | ⚠️ | ❌ | ⚠️ (flags / scripts) |
 | Verifies every file after upload | ✅ | ❌ | ❌ | ✅ (`rclone check`) |
+| Names card backups by shoot date, project and camera | ✅ | ❌ | ❌ | ⚠️ (scripts) |
 | Thumbnails, Quick Look and video streaming | ✅ | ✅ (via Finder) | ✅ | ❌ |
 | Shared with me, open links, manage sharing | ✅ | ⚠️ | ✅ | ⚠️ |
 | Works with 70+ other clouds | ✅ | ❌ | ❌ | ✅ |
-| No Terminal needed | ✅ | ✅ | ✅ | ❌ |
+| No Terminal needed for Google Drive | ✅ | ✅ | ✅ | ❌ |
 | Free & open source | ✅ (MIT) | Free | Free | ✅ (MIT) |
 
 *Real-world speed depends on your connection, your disk and Google's limits. Google Drive uploads each single file over one connection; parallelism comes from moving many files at once and from parallel streams on downloads.*
 
-## Install
+## Troubleshooting
 
-1. Download **`CloudFerry-x.y.z-arm64.dmg`** from the [latest release](https://github.com/brendanc321/CloudFerry/releases/latest).
-2. Open it and drag **CloudFerry** into **Applications**.
-3. **First launch.** CloudFerry is free and open source, but it isn't notarized by Apple (that requires a paid developer account), so macOS blocks it the first time:
-   - Open CloudFerry once. When macOS says it can't verify the app, click **Done**.
-   - Go to **System Settings → Privacy & Security**, scroll down to *"CloudFerry was blocked…"*, click **Open Anyway** and confirm.
-   - *Or* run once in Terminal:
-     ```bash
-     xattr -dr com.apple.quarantine /Applications/CloudFerry.app
-     ```
+**macOS says it can't verify CloudFerry / "CloudFerry was blocked".** CloudFerry is free and open source, but it isn't notarized by Apple (that requires a paid developer account), so macOS blocks it the first time:
+- Open CloudFerry once. When macOS says it can't verify the app, click **Done**.
+- Go to **System Settings → Privacy & Security**, scroll down to *"CloudFerry was blocked…"*, click **Open Anyway** and confirm.
+- *Or* run once in Terminal:
+  ```bash
+  xattr -dr com.apple.quarantine /Applications/CloudFerry.app
+  ```
 
-**Requirements:** macOS 13 Ventura or later on Apple Silicon (M1 or newer). rclone is built in, so there's nothing else to install.
+This happens once for each new version you download.
 
-## Getting started
+**Google says "Google hasn't verified this app".** That's expected when you sign in with **your own Google key**: it's your own app, under your own Google account. Click **Advanced → Go to CloudFerry (unsafe)**, tick the Google Drive box, then **Continue**.
 
-1. **Connect Google Drive.** Open **Remotes → Add remote** (or **Settings → Connect…**), sign in to Google in your browser and click Allow.
-   > **Recommended:** under Remotes, choose **"Use your own Google client"**. rclone's built-in Google client is shared by every rclone user worldwide, so it's rate-limited, and rclone has warned it may stop working. The wizard walks you through creating your own free client in the Google Cloud Console (about 5 minutes) and switches over safely.
-2. **Upload:** drag files, folders or a whole card onto the window, or onto any folder in **Browse**.
-3. **Download:** in **Browse**, drag files or folders to Finder, or right-click → *Download to…*.
-4. **Pick a preset** in **Settings** (or run **Speed test**) to max out your connection.
+**"Access blocked: … has not completed the Google verification process" / `Error 403: access_denied`.** Your own key is still in **Testing**, where only accounts listed as test users may sign in. In Google Cloud open **Google Auth Platform → Audience**, click **Publish app → Confirm** (the status should read *In production*), then sign in again. You don't need Google's verification for personal use. Adding yourself as a test user also works, but then see the next point. If you just clicked *Cancel* on Google's page, try again.
+
+**Signed out every 7 days.** Google ends sign-ins after 7 days for apps left in **Testing**. Publish your app as above, then sign in once more with **Remotes → Re-authorize…**. Nothing in your Drive changes.
+
+**Slow uploads or `Rate Limit Exceeded` with Quick start.** rclone's shared key is used by every rclone user at the same time, so Google throttles it. CloudFerry retries by itself, but your own key avoids most of this: **Remotes → Use my own key…** (about 5 minutes, free). Your files, queue and history stay as they are.
+
+**Uploads stopped at about 750 GB.** Google lets each account upload about 750 GB per day. CloudFerry pauses uploads to that account and continues by itself, usually within 24 hours. Downloads keep working in the meantime, and the live monitor shows how much you've uploaded in the past 24 hours. This is Google's limit, and no app can raise it.
+
+**`operation not permitted` when backing up a card.** macOS blocked access to the card. Click **Open Privacy Settings** on the task, or go to **System Settings → Privacy & Security → Files and Folders** and allow CloudFerry to access **Removable Volumes**.
+
+**Other sign-in errors** (`invalid_client`, `redirect_uri_mismatch`, *Google Drive API has not been used…*, `invalid_grant`, port `53682` already in use, the sign-in page never comes back): see the [error table in the Google setup guide](docs/setup-google.md#troubleshooting). CloudFerry explains most of them in **Help / About → Troubleshooting**, with a fix button where one exists.
+
+**Still stuck?** In CloudFerry open **Help / About → Copy diagnostics**, then **Report a problem** and paste it into the form. Diagnostics only go to your clipboard. Sign-in tokens, secrets, client IDs, emails and your user name are removed, but please look it over before posting.
 
 ## FAQ
 
@@ -199,28 +312,43 @@ The official app keeps a local cache of your Drive, which macOS often counts as 
 Try the [live speed check](https://brendanc321.github.io/cloudferry-site/#speedcheck). It measures one connection against many in parallel, recommends a CloudFerry preset, and estimates how long a card or a terabyte will take. Inside the app, **Speed test** measures your real speed to your own Drive.
 
 **Does it mount Google Drive as a disk?**
-Not as a mounted volume. CloudFerry gives you a Finder-style window for Google Drive, with thumbnails, Quick Look and drag & drop, without syncing or caching anything on your disk.
+Not as a mounted volume. CloudFerry gives you a Finder-style window for Google Drive, with thumbnails, Quick Look, folder sizes and drag & drop, without syncing or caching anything on your disk.
 
 **Is there a Google Drive app for Mac that doesn't sync?**
 Yes. CloudFerry doesn't mirror or cache your Drive. You browse it like Finder and only transfer what you choose, so it uses no extra disk space.
 
 **Can I back up an SD card or SSD directly to Google Drive?**
-Yes. Plug it in and click **Back up** (or drag it onto the window). Files stream straight from the card to Drive, go into a `CardName_date` folder, and are verified afterwards so you know the card is safe to format.
+Yes. Plug it in: CloudFerry asks for the shoot date, project and camera, then streams the files straight from the card into a folder like `2026.11.25 Brand Film/Cam A/`, keeping the card's own structure. A second card from the same camera goes into `Cam A/Card 2`. Prefer the old `CardName_date` folders? Choose **Classic** in **Settings → Card backups**. Other drives and folders can simply be dragged onto the window.
+
+**Can I back up only some clips from a memory card?**
+Yes. In the **Back up cards** window click **Choose…** and pick by type (Video, RAW, Photos, Audio, Proxies), by shooting day, or by folder. Sidecar and index files come along automatically, and clips made of several files stay together. A partial backup is marked **Partly backed up**, so you won't mistake it for a full one.
+
+**When is it safe to format my camera card after uploading to Google Drive?**
+When CloudFerry shows **Verified · safe to format**. That only appears when the whole card was uploaded and the latest check against Drive passed. Partial backups, failed checks and cards that haven't been checked never get it. If the card was unplugged before the check, the task says **Insert card to verify** and finishes the check when you plug it back in.
+
+**What happens if I unplug a card in the middle of an upload?**
+The task waits for that card ("Insert card 'Untitled' (64 GB)…"). Plug the same card back in, even if macOS mounts it somewhere else, and it continues without re-sending the files that were already done. CloudFerry recognises the card itself, so a different card with the same name is never uploaded by mistake.
 
 **How do I access "Shared with me" files or open a Google Drive link on Mac?**
 Click **Shared with me** in the Browse sidebar, or **Open shared link…** and paste the link. You can preview, download, and upload into folders you have edit access to.
 
 **What is Google Drive's 750 GB daily upload limit?**
-Google allows each account to upload about 750 GB per day. CloudFerry detects when you hit it, pauses the queue, and resumes automatically the next day.
+Google allows each account to upload about 750 GB per day. CloudFerry detects when you hit it, pauses uploads to that account, and continues by itself later (usually within 24 hours). It keeps count of the past 24 hours for each account, and downloads aren't affected.
+
+**How do I limit Google Drive upload speed on a Mac?**
+Use the **Speed** menu in CloudFerry's Transfers header or menu bar: Full speed, 50, 20 or 5 MB/s, or pause for an hour or until 23:00. It applies right away, without restarting the transfer. For a daily timetable, set a speed schedule in Settings.
 
 **When I upload into someone else's shared folder, whose storage does it use?**
 In Google Drive, files count against the storage of whoever **uploads (owns)** them. Uploading into a friend's folder uses your storage, and a friend uploading into yours uses theirs.
+
+**How do I update CloudFerry?**
+Choose **CloudFerry → Check for Updates…**. If there's a new version, **Download** opens its GitHub release page. Quit CloudFerry, then drag the new version into Applications and choose **Replace**. Or open the new version straight from the disk image: it offers to quit the old one if it's still running, then to move itself into Applications. Your queue, settings and Google Drive connection are kept. You can also turn on a weekly check (off by default).
 
 **Is CloudFerry a GUI for rclone?**
 Yes. It's a native macOS front-end for rclone. It bundles the official rclone binary and talks to it locally, so you get rclone's power and reliability without the command line. It also works with your existing rclone remotes.
 
 **Does it work with Dropbox, OneDrive, S3 or other clouds?**
-Yes, with any cloud rclone supports (70+). Some extras, like thumbnails, sharing and Shared with me, are Google Drive specific.
+Yes, with any cloud rclone supports (70+). Google Drive is set up entirely inside the app. For other clouds, **Remotes → Add a cloud** opens rclone's own setup questions in Terminal for you. Some extras, like thumbnails, sharing and Shared with me, are Google Drive specific.
 
 **Is it safe? Where are my credentials stored?**
 CloudFerry has no servers and no telemetry. Your Google sign-in is stored only in your local rclone config (`~/.config/rclone/rclone.conf`), and files go directly between your Mac and your cloud. The code is open source, so you can check it.
@@ -237,7 +365,9 @@ There are **no servers, no accounts, no analytics and no telemetry**.
 
 - **Your sign-in stays on your Mac.** Google tokens live in your local rclone config.
 - **Your files go directly** from your Mac to your cloud.
-- **Thumbnails and sharing** call Google's API from your Mac with your own sign-in.
+- **Thumbnails, sharing and the account name** shown in the app come from Google's API, called from your Mac with your own sign-in.
+- **Update checks** send one anonymous request to GitHub (no cookies, no identifiers), only when you click *Check for Updates…* or turn on the weekly check.
+- **Copy diagnostics** only goes to your clipboard, with tokens, secrets, emails and your user name removed.
 
 ## Build from source
 
@@ -255,7 +385,9 @@ The app is written in Swift with AppKit, with no third-party Swift dependencies.
 
 ## Contributing & support
 
-Bug reports, feature ideas and pull requests are welcome. Please [open an issue](https://github.com/brendanc321/CloudFerry/issues).
+Bug reports, feature ideas and pull requests are welcome. Please [open an issue](https://github.com/brendanc321/CloudFerry/issues). For bugs, **Help / About → Copy diagnostics** in the app gives us most of what we need.
+
+Guides: [Getting started](docs/getting-started.md) · [Connect to Google Drive / your own Google key](docs/setup-google.md)
 
 ### ⭐️ If CloudFerry saves you time, please star the repo. It helps other people find it.
 
@@ -269,12 +401,35 @@ Bug reports, feature ideas and pull requests are welcome. Please [open an issue]
 <summary><b>简体中文简介</b></summary>
 
 **CloudFerry 是一款免费开源的 Mac 版 Google Drive（谷歌云端硬盘）客户端，主打速度。**
-- **多线程上传和下载**：最多 32 个文件同时传输，大文件下载自动分成多条连接，能把家里的千兆宽带跑满；不同步、不占本机缓存，不用命令行。
-- **像访达一样浏览谷歌网盘**：图片和视频有缩略图，空格键预览，视频在线播放；拖放就能上传、下载、移动。
+- **多线程上传和下载**：最多 32 个文件同时传输，大文件下载自动分成多条连接，能把家里的千兆宽带跑满；不同步、不占本机缓存，连接 Google Drive 不用命令行。
+- **像访达一样浏览谷歌网盘**：图片和视频有缩略图，空格键预览，视频在线播放，文件夹大小自动算好；拖放就能上传、下载、移动。
 - **共享功能齐全**：可以浏览「与我共享」，打开朋友发来的分享链接直接下载，也能把文件夹共享给别人。
-- **备份储存卡和移动硬盘**：一键把 SD 卡、SSD 备份到谷歌网盘，多卡排队整夜挂机，自动处理每天 750 GB 的上传上限，传完逐个核对文件。
+- **备份储存卡和移动硬盘**：一键把 SD 卡、SSD 备份到谷歌网盘，多卡排队整夜挂机，自动处理每天约 750 GB 的上传上限，传完逐个核对文件。
 - **其他云盘**：基于 rclone，同样支持 Dropbox、OneDrive、S3 等 70 多种云存储。
-- **切换中文界面**：Settings → Language（设置页最底部）。
+
+**1.4 新功能**
+- **首次设置向导**：第一次打开会一步步带你连上 Google Drive，连上之前会真的测试一次，并显示连的是哪个 Google 账号。
+- **按拍摄命名**：插卡后在「备份储存卡」窗口填拍摄日期（自动读取片段的拍摄时间）、项目、子场次和机位，网盘里的文件夹像 `2026.11.25 品牌片/第二天/Cam A/`，卡里原来的目录结构保留。同一机位的第二张卡放进 `Cam A/Card 2`，不会混在一起；想要原来的「卡名_日期」，在「设置 → 储存卡备份」里选「经典」。
+- **只备份卡里的一部分**：点「挑选…」，按类型、按拍摄日或按文件夹挑片段；附属文件和卡的索引文件会自动带上，只备份了一部分的卡不会显示「可放心格式化」。
+- **「可放心格式化」更可信**：只有整张卡都备份了、而且最近一次校验通过才会显示。卡不在的时候显示「插卡后校验」，插回去自动校验。
+- **认卡不认名**：上传途中拔了卡，任务会等这张卡；插回去（哪怕挂载位置变了）接着传，已传完的不重传；同名的另一张卡不会被误传。
+- **「全部完成」总结卡**：整个队列传完给一张总结（传了多少、用时、平均和峰值速度、哪些卡可以格式化、哪些要处理），只发一条通知；没在传的时候速度马上归零。
+- **出错说人话**：每种错误一句话说明原因，附一个修复按钮（打开隐私设置、打开网盘回收站、只重试出错的文件等）。
+- **浏览网盘显示文件夹大小**：后台自动计算并记住；备份进行中会先等，不和上传抢。
+- **实时限速**：传输队列顶部和菜单栏的「速度」菜单：全速、50 / 20 / 5 MB/s、暂停 1 小时、暂停到 23:00，立即生效。
+- **检查更新、移到「应用程序」**：CloudFerry 菜单里的「检查更新…」只向 GitHub 发一个匿名请求，下载按钮只是打开发布页；从安装盘直接打开时，会提出把自己移到「应用程序」。
+
+**开始使用**
+1. 从 [Releases](https://github.com/brendanc321/CloudFerry/releases/latest) 下载 DMG，把 CloudFerry 拖进「应用程序」。App 没有经过苹果公证，第一次打开会被拦下：点「完成」，再到「系统设置 → 隐私与安全性」点「仍要打开」。
+2. 第一次打开会出现设置向导，选一种连接方式：
+   - **快速开始**（约 1 分钟）：用 rclone 内置的公用通道，在浏览器里登录就能用。适合先试用、传少量文件。公用通道很多人同时在用，会被 Google 限速，也随时可能被停用。
+   - **你自己的 Google 通道**（约 5 分钟，免费）：跟着 App 里的清单在 Google Cloud 里建一个只有你在用的通道。经常备份储存卡、一次传几百 GB、或者老是遇到限速时选这个。详见 [设置自己的 Google 通道](docs/setup-google.md#中文)。
+   - 以后随时可以在「我的网盘 → 用我自己的通道…」切换，网盘里的文件、队列和历史都不受影响。
+3. 插上储存卡，会出现「备份储存卡」窗口，填好拍摄日期、项目和机位，点「开始备份」；别的文件夹直接拖进窗口就行。显示「已校验 · 可放心格式化」后再格式化储存卡。
+
+**常见问题**：「Google 尚未验证此应用」用自己的通道时是正常的，点「高级 → 转至 CloudFerry（不安全）」；“Access blocked” / `access_denied` 或每 7 天就要重新登录，说明你的通道还在「测试」状态，去 Google Cloud 的 Audience 页点「发布应用」；用快速开始时上传慢、报 `Rate Limit Exceeded`，是公用通道被限速，换成自己的通道就好；每个账号每天上传约 750 GB 后会自动暂停上传，之后自动继续（下载不受影响）；储存卡报 `operation not permitted`，点任务上的「打开隐私设置」；其他错误见 [设置指南里的错误对照表](docs/setup-google.md#常见问题排查)，或在 App 的「帮助 / 关于 → 常见问题排查」里查。还是不行：「帮助 / 关于 → 拷贝诊断信息」，再点「报告问题」。
+
+**界面语言**：默认跟随 Mac 的系统语言；也可以在欢迎页或 Settings → Language（设置页最底部）切换。更详细的中文说明见 [开始使用](docs/getting-started.md#中文)。
 
 下载：[Releases](https://github.com/brendanc321/CloudFerry/releases/latest)
 

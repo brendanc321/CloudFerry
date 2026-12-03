@@ -23,17 +23,28 @@ enum CommandPalette {
         cmds += [
             PaletteCommand(title: L("新建任务", "New Transfer"), subtitle: L("上传 / 下载 / 互传", "upload / download / cloud→cloud"), symbol: "plus.circle") { root.newTransfer() },
             PaletteCommand(title: L("连接 Google Drive", "Connect Google Drive"), subtitle: L("一键授权", "one-click auth"), symbol: "person.badge.key") { root.connectDrive() },
-            PaletteCommand(title: L("换成我自己的 Google 通道", "Use my own Google client"), subtitle: L("client_id 设置向导", "client_id setup wizard"), symbol: "key.horizontal") { root.openClientSetup() },
+            PaletteCommand(title: L("用我自己的通道…", "Use my own key…"), subtitle: L("设置你自己的 Google 通道", "Set up your own Google key"), symbol: "key.horizontal") { root.openClientSetup() },
             PaletteCommand(title: L("刷新当前", "Refresh"), subtitle: "", symbol: "arrow.clockwise") { root.refreshCurrent() },
             PaletteCommand(title: engine.globalPaused ? L("全部继续", "Resume all") : L("全部暂停", "Pause all"), subtitle: "", symbol: "playpause") { engine.globalPaused ? engine.resumeAll() : engine.pauseAll() },
             PaletteCommand(title: L("清除已完成", "Clear finished"), subtitle: L("历史记录里仍保留", "kept in History"), symbol: "trash") { engine.clearFinished() },
-            PaletteCommand(title: L("备份全部外接盘", "Back up all external drives"), subtitle: L("到默认网盘", "to the default remote"), symbol: "externaldrive.badge.plus") {
-                if engine.defaultDestRemote != nil { engine.backupAllExternal() } else { root.connectDrive() }
+            PaletteCommand(title: L("备份储存卡…", "Back up cards…"),
+                           subtitle: engine.offerableCards.isEmpty ? L("没有插入相机储存卡", "no camera card connected")
+                                                                   : L("已插入 \(engine.offerableCards.count) 张 · 起名、选机位", "\(engine.offerableCards.count) connected · name the shoot"),
+                           symbol: "sdcard") {
+                if engine.remotes.isEmpty {
+                    root.connectDrive()
+                } else if engine.offerableCards.isEmpty {
+                    root.selectSection(.transfers)
+                    engine.addLog(.info, L("没有检测到相机储存卡（其他外接硬盘请在「传输」页逐个备份）", "No camera card connected (back up other drives one by one on Transfers)"))
+                } else {
+                    engine.backupAllExternal()
+                }
             },
             PaletteCommand(title: L("切换语言 中 / EN", "Toggle language 中 / EN"), subtitle: "", symbol: "globe") { Loc.toggle() },
         ] + AppTheme.allCases.map { t in
             PaletteCommand(title: L("外观：", "Appearance: ") + t.title, subtitle: AppTheme.current == t ? L("当前", "current") : "", symbol: t.symbol) { AppTheme.current = t }
         } + [
+            PaletteCommand(title: L("检查更新…", "Check for Updates…"), subtitle: L("当前 v", "current v") + AppInfo.version + " · GitHub", symbol: "arrow.triangle.2.circlepath") { UpdateChecker.shared.checkNow() },
             PaletteCommand(title: L("关于 CloudFerry", "About CloudFerry"), subtitle: "v" + AppInfo.version, symbol: "info.circle") { NSApp.orderFrontStandardAboutPanel(nil); NSApp.activate(ignoringOtherApps: true) },
         ]
         return cmds

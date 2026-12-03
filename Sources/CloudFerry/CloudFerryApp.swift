@@ -36,7 +36,7 @@ enum AppSection: String, CaseIterable {
 }
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemValidation {
     let engine = QueueEngine()
     var windowController: MainWindowController!
     private var statusItem: NSStatusItem?
@@ -48,6 +48,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // 菜单栏面板打开期间每秒刷新（菜单追踪时普通 RunLoop 不跑，要用 .common 模式）
     func menuWillOpen(_ menu: NSMenu) {
+        guard menu === statusItem?.menu else { return }
+        engine.markAttentionSeen(failures: false)   // the panel shows the summary → the ✓ badge has been seen
         statusPanel.update(engine, structural: true)
         menu.items.first?.view = statusPanel
         menuTimer?.invalidate()
@@ -61,15 +63,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         RunLoop.main.add(t, forMode: .common)
         menuTimer = t
     }
-    func menuDidClose(_ menu: NSMenu) { menuTimer?.invalidate(); menuTimer = nil }
+    func menuDidClose(_ menu: NSMenu) { guard menu === statusItem?.menu else { return }; menuTimer?.invalidate(); menuTimer = nil }
     private var pendingOpenURLs: [URL] = []
     private var didLaunch = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // A newer copy opened while an older one runs (see main.swift): switch over, or step aside untouched.
+        if AppMover.pendingTakeover != nil, !AppMover.resolveTakeover() { SingleInstance.wakeRunningCopy(); exit(0) }
         if Bundle.main.url(forResource: "CloudFerry", withExtension: "icns") == nil {
             NSApp.applicationIconImage = makeLogoImage(size: 512)
         }
         engine.loadIfNeeded()
+        // Onboarding's "Choose…" for the backup folder uses the card-ingest Drive folder picker
+        let eng = engine
+        OnboardingVC.chooseFolderHook = { vc, remote, current, done in
+            DriveFolderPicker.present(from: vc, engine: eng, remote: remote, initialPath: current, completion: done)
+        }
         setupMainMenu()
         setupStatusItem()
         windowController = MainWindowController(engine: engine)
@@ -83,7 +92,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }
         NotificationCenter.default.addObserver(forName: .cfShowMainWindow, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.showMainWindow() }
+            MainActor.assumeIsolated {
+                self?.showMainWindow()
+                CardImportPanel.shared?.show(focus: true)   // a card sheet waiting for a name comes first
+            }
+        }
+        // "Set Up Google Drive" from anywhere (Remotes, Help, Browse, banners, the card import sheet's Connect button)
+        NotificationCenter.default.addObserver(forName: .cfShowOnboarding, object: nil, queue: .main) { [weak self] note in
+            MainActor.assumeIsolated { self?.showOnboarding(note.userInfo) }
         }
         // 用户又打开了一次 CloudFerry（被单实例锁拦下）：把这边的窗口叫出来
         DistributedNotificationCenter.default().addObserver(forName: SingleInstance.showNotification, object: nil, queue: .main) { [weak self] _ in
@@ -93,14 +109,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Task {
             await engine.bootstrap()
             if !pendingOpenURLs.isEmpty { let u = pendingOpenURLs; pendingOpenURLs = []; handleOpened(u) }
+            showFirstRunOnboardingIfNeeded()
         }
         AppTheme.apply()   // 外观：跟随系统 / 浅色 / 深色 / 深色玻璃（调试可用 CLOUDFERRY_THEME 指定）
         if let snap = ProcessInfo.processInfo.environment["CLOUDFERRY_SNAPSHOT"] { runSnapshots(to: snap) }
+        // Self-test: window-button / sidebar geometry (see WindowChrome.swift)
+        if ProcessInfo.processInfo.environment["CLOUDFERRY_SELFTEST_CHROME"] != nil, let w = windowController.window, let r = rootSplit {
+            ChromeSelfTest.run(window: w, root: r, engine: engine)
+        }
+        // Self-tests: update feed / version logic (UpdateChecker.swift), move-to-Applications decisions (AppMover.swift)
+        if ProcessInfo.processInfo.environment["CLOUDFERRY_SELFTEST_UPDATE"] != nil { UpdateSelfTest.run(engine: engine) }
+        if ProcessInfo.processInfo.environment["CLOUDFERRY_SELFTEST_MOVER"] != nil { AppMoverSelfTest.run(engine: engine) }
+        // Running from the disk image / a translocated copy: offer once to move into Applications (never in test runs)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                AppMover.finishMoveIfNeeded(engine: self.engine)
+                AppMover.offerIfNeeded(over: self.windowController.window)
+            }
+        }
+        // Opt-in weekly update check (off by default; only shows something when a newer version exists)
+        UpdateChecker.shared.startAutomaticChecks()
     }
 
     // 关窗后后台常驻（传输不中断），可从菜单栏 / Dock 重新打开
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        guard windowController != nil else { return false }   // still asking about a takeover
         if !flag { windowController.showWindow(nil); NSApp.activate(ignoringOtherApps: true) }
         return true
     }
@@ -127,6 +162,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         handleOpened(files)
     }
 
+    /// First launch without any Google Drive connection → onboarding (unless the user chose "Set up later").
+    private func showFirstRunOnboardingIfNeeded() {
+        let env = ProcessInfo.processInfo.environment
+        guard engine.ready, !engine.remotes.contains(where: { $0.isDrive }),
+              !Prefs.bool(forKey: "cf.onboarding.dismissed"),
+              // e.g. a client_secret JSON opened from Finder already opened the own-key wizard (and will sign in)
+              !engine.connecting, rootSplit?.presentedViewControllers?.isEmpty ?? true,
+              // Any self-test or snapshot run (other features' suites included) never gets the first-run sheet
+              !env.keys.contains(where: { $0.hasPrefix("CLOUDFERRY_SELFTEST") || $0.hasPrefix("CLOUDFERRY_SNAPSHOT") }),
+              env["CLOUDFERRY_DEMO"] == nil else { return }
+        showOnboarding(nil)
+    }
+
+    /// userInfo of .cfShowOnboarding: "urls": [URL], "remote": String, "step": "welcome" | "choose"
+    private func showOnboarding(_ info: [AnyHashable: Any]?) {
+        showMainWindow()
+        let urls = info?["urls"] as? [URL] ?? []
+        let remote = info?["remote"] as? String
+        let step: OnboardingVC.Step = (info?["step"] as? String) == "choose" ? .choose : .welcome
+        rootSplit?.showOnboarding(step: step, remote: remote, urls: urls)
+    }
+
     /// 打开的文件里如果有 Google 下载的 client_secret_….json：交给「换成你自己的通道」向导自动导入并开始连接
     /// （也避免把这个含密钥的文件误当成要上传的文件）。其余文件照常询问是否备份。
     private func handleOpened(_ urls: [URL]) {
@@ -145,14 +202,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if !rest.isEmpty { confirmUpload(rest) }
     }
 
-    private func confirmUpload(_ urls: [URL]) {
+    private func confirmUpload(_ all: [URL]) {
         showMainWindow()
         rootSplit?.selectSection(.transfers)
+        // Cards (and items on a camera card) go through the card import sheet: shoot name, camera, what to copy
+        let (cards, urls) = engine.cardSources(for: all)
+        if !cards.isEmpty { CardImportPanel.open(engine: engine, cards: cards) }
+        guard !urls.isEmpty else { return }
         guard let remote = engine.defaultDestRemote, !remote.isEmpty else {
-            let a = NSAlert()
-            a.messageText = L("请先连接网盘", "Connect a remote first")
-            a.informativeText = L("还没有设置备份目的地。请到「我的网盘」连接 Google Drive。", "No backup destination yet. Connect Google Drive under Remotes.")
-            a.runModal(); return
+            // No destination yet: set up Google Drive; onboarding queues these items when it finishes
+            showOnboarding(["urls": urls]); return
         }
         let a = NSAlert()
         a.messageText = L("备份 \(urls.count) 个项目到网盘？", "Back up \(urls.count) item(s)?")
@@ -170,14 +229,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
         let sections = (ProcessInfo.processInfo.environment["CLOUDFERRY_SNAPSHOT_SECTIONS"] ?? "")
             .split(separator: ",").compactMap { AppSection(rawValue: String($0)) }
-        let list = sections.isEmpty ? AppSection.allCases : sections
+        let onboardingSnap = ProcessInfo.processInfo.environment["CLOUDFERRY_SNAPSHOT_ONBOARDING"] != nil
+        let list = sections.isEmpty ? (onboardingSnap ? [] : AppSection.allCases) : sections
         Task { @MainActor in
             if let hs = ProcessInfo.processInfo.environment["CLOUDFERRY_SNAPSHOT_SIZE"] {
                 let parts = hs.split(separator: "x").compactMap { Double($0) }
                 if parts.count == 2 { windowController.window?.setContentSize(NSSize(width: parts[0], height: parts[1])) }
             }
             try? await Task.sleep(nanoseconds: 3_500_000_000)
-            func render(_ v: NSView, _ name: String) {
+            @MainActor func render(_ v: NSView, _ name: String) {
                 v.layoutSubtreeIfNeeded()
                 if let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds),
                    let out = v.bitmapImageRepForCachingDisplay(in: v.bounds),
@@ -208,6 +268,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 try? await Task.sleep(nanoseconds: 600_000_000)
                 render(bg, "menubar-panel")
             }
+            if onboardingSnap { await snapshotOnboardingFlows(engine: engine, dir: dir) }
+            await CardImportPanel.runSnapshots(engine: engine, dir: dir, render: render)
+            // Update panel (all states) and the move-to-Applications prompt; sample data, nothing is fetched or moved
+            if ProcessInfo.processInfo.environment["CLOUDFERRY_SNAPSHOT_UPDATE"] != nil { await UpdateSelfTest.snapshots(to: dir) }
+            if ProcessInfo.processInfo.environment["CLOUDFERRY_SNAPSHOT_MOVER"] != nil { await AppMoverSelfTest.snapshot(to: dir) }
             if ProcessInfo.processInfo.environment["CLOUDFERRY_SNAPSHOT_WIZARD"] != nil {
                 let vc = ClientSetupVC(engine: engine)
                 let w = NSWindow(contentViewController: vc)
@@ -253,11 +318,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 if let sec = ProcessInfo.processInfo.environment["CLOUDFERRY_SECTION"].flatMap({ AppSection(rawValue: $0) }) {
                     rootSplit?.selectSection(sec)
                 }
+                // CLOUDFERRY_SNAPSHOT_COLLAPSED=1: capture with the sidebar hidden (window buttons over the page)
+                let collapsed = ProcessInfo.processInfo.environment["CLOUDFERRY_SNAPSHOT_COLLAPSED"] != nil
+                if collapsed { rootSplit?.setSidebarCollapsed(true, animated: false) }
                 w.orderFrontRegardless()
                 try? await Task.sleep(nanoseconds: 1_500_000_000)
                 if let img = captureOwnWindow(w) {
                     let rep = NSBitmapImageRep(cgImage: img)
-                    try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(dir)/window-\(AppTheme.current.rawValue).png"))
+                    let suffix = collapsed ? "-collapsed" : ""
+                    try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(dir)/window-\(AppTheme.current.rawValue)\(suffix).png"))
                     FileHandle.standardError.write(Data("WINDOW_CAPTURED \(img.width)x\(img.height)\n".utf8))
                 } else {
                     FileHandle.standardError.write(Data("WINDOW_CAPTURE_FAILED\n".utf8))
@@ -301,11 +370,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(.separator())
         pauseItem = menuItem(L("全部暂停", "Pause all"), "pause.fill", #selector(togglePause))
         menu.addItem(pauseItem!)
+        menu.addItem(SpeedLimitMenu.statusMenuItem(engine: engine) { [weak self] in self?.statusSettings() })   // v1.4: Speed ▸
         menu.addItem(menuItem(L("新建任务…", "New transfer…"), "plus", #selector(statusNewTransfer)))
         menu.addItem(.separator())
         menu.addItem(menuItem(L("打开 CloudFerry", "Open CloudFerry"), "macwindow", #selector(showMainWindow)))
         menu.addItem(menuItem(L("历史记录", "History"), "clock.arrow.circlepath", #selector(statusHistory)))
         menu.addItem(menuItem(L("设置…", "Settings…"), "gearshape", #selector(statusSettings), key: ","))
+        menu.addItem(menuItem(L("检查更新…", "Check for Updates…"), "arrow.down.circle", #selector(menuCheckUpdates)))
         menu.addItem(.separator())
         let quit = NSMenuItem(title: L("退出 CloudFerry", "Quit CloudFerry"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         quit.image = NSImage(systemSymbolName: "power", accessibilityDescription: nil)
@@ -322,27 +393,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func statusSettings() { showMainWindow(); rootSplit?.selectSection(.settings) }
 
     private var lastBadge: String? = "__"
+    private var lastGlyph: MenuBarState? = nil
+    /// Menu-bar title/icon and Dock badge, all from the one queue state (v1.4).
     private func updateStatusItem() {
         var badge: String? = nil
-        let failed = engine.jobs.contains(where: { $0.status == .failed })
-        let button = statusItem?.button
-        if engine.globalPaused && (engine.activeJob != nil || engine.queuedCount > 0 || engine.jobs.contains { $0.status == .paused }) {
-            button?.image = menuBarGlyph(.paused)
-            button?.title = ""
-        } else if let job = engine.activeJob {
-            button?.image = menuBarGlyph(.active)
-            button?.title = " " + Format.speed(job.speed)
-            if job.hasSizeInfo { badge = "\(Int(job.progress * 100))%" } else { badge = "…" }
-        } else if engine.queuedCount > 0 {
-            button?.image = menuBarGlyph(.idle)
-            button?.title = " \(engine.queuedCount)"
-            badge = "\(engine.queuedCount)"
-        } else {
-            button?.image = menuBarGlyph(failed ? .failed : .idle)
-            button?.title = failed ? " !" : ""
+        var glyph: MenuBarState = .idle
+        var title = ""
+        let queued = engine.jobs.filter { $0.status == .queued }.count
+        switch engine.queueState {
+        case .running:
+            glyph = .active
+            if let job = engine.activeJob {
+                title = " " + Format.speed(job.speed)
+                badge = job.hasSizeInfo ? "\(Int(job.progress * 100))%" : "…"
+            } else if queued > 0 {
+                title = " \(queued)"; badge = "\(queued)"
+            }
+        case .verifying:
+            glyph = .active; title = L(" 核对中", " Checking"); badge = "…"
+        case .waiting(.retry):
+            glyph = .idle; title = " ↻"
+        case .waiting(.dailyCap), .waiting(.card), .paused:
+            glyph = .paused
+        case .done, .doneWithIssues, .idle:
+            // "!" for an unseen failure or a run that needs attention (incl. check differences), "✓" for a clean one
+            if let mark = engine.attentionBadge {
+                title = " " + mark; badge = mark
+                if mark == "!" { glyph = .failed }
+            }
         }
-        if failed && engine.activeJob == nil { badge = "!" }
-        // Dock 图标角标：传输进度 / 排队数 / 有失败
+        let button = statusItem?.button
+        if glyph != lastGlyph { lastGlyph = glyph; button?.image = menuBarGlyph(glyph) }
+        if button?.title != title { button?.title = title }
+        // Dock 图标角标：传输进度 / 排队数 / 完成 ✓ / 有失败 !
         if badge != lastBadge { lastBadge = badge; NSApp.dockTile.badgeLabel = badge }
         pauseItem?.title = engine.globalPaused ? L("全部继续", "Resume all") : L("全部暂停", "Pause all")
         pauseItem?.image = NSImage(systemSymbolName: engine.globalPaused ? "play.fill" : "pause.fill", accessibilityDescription: nil)
@@ -357,6 +440,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let appItem = NSMenuItem(); mainMenu.addItem(appItem)
         let appMenu = NSMenu()
         appMenu.addItem(withTitle: L("关于 CloudFerry", "About CloudFerry"), action: #selector(showAbout), keyEquivalent: "").target = self
+        appMenu.addItem(withTitle: L("设置 Google Drive…", "Set Up Google Drive…"), action: #selector(menuSetUpDrive), keyEquivalent: "").target = self
+        appMenu.addItem(withTitle: L("检查更新…", "Check for Updates…"), action: #selector(menuCheckUpdates), keyEquivalent: "").target = self
+        if AppMover.canOfferMove {   // running from the disk image / a translocated copy
+            appMenu.addItem(withTitle: L("移到「应用程序」文件夹…", "Move to Applications Folder…"), action: #selector(menuMoveToApplications), keyEquivalent: "").target = self
+        }
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: L("设置…", "Preferences…"), action: #selector(showPreferences), keyEquivalent: ",").target = self
         appMenu.addItem(.separator())
@@ -398,6 +486,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         toggle.keyEquivalentModifierMask = [.command, .control]
         viewItem.submenu = viewMenu
 
+        // Queue (v1.4)
+        let queueItem = NSMenuItem(); mainMenu.addItem(queueItem)
+        let queueMenu = NSMenu(title: L("队列", "Queue"))
+        let pauseAll = queueMenu.addItem(withTitle: L("全部暂停", "Pause All"), action: #selector(togglePause), keyEquivalent: "p")
+        pauseAll.keyEquivalentModifierMask = [.command, .option]; pauseAll.target = self
+        let retry = queueMenu.addItem(withTitle: L("重试失败的任务", "Retry Failed Tasks"), action: #selector(menuRetryFailed), keyEquivalent: "r")
+        retry.keyEquivalentModifierMask = [.command, .shift]; retry.target = self
+        let clear = queueMenu.addItem(withTitle: L("清除已完成", "Clear Finished"), action: #selector(menuClearFinished),
+                                      keyEquivalent: String(Character(UnicodeScalar(NSBackspaceCharacter)!)))
+        clear.keyEquivalentModifierMask = [.command]; clear.target = self
+        queueItem.submenu = queueMenu
+
         // 窗口
         let windowItem = NSMenuItem(); mainMenu.addItem(windowItem)
         let windowMenu = NSMenu(title: L("窗口", "Window"))
@@ -412,8 +512,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func showAbout() {
         let credits = NSAttributedString(
-            string: L("基于开源 rclone 的原生 macOS 图形前端。\n为摄影师的储存卡备份而生。",
-                      "A native macOS GUI for the open-source rclone.\nBuilt for photographers backing up camera cards."),
+            string: L("Mac 上的高速 Google Drive 客户端，基于开源 rclone。\n储存卡和文件夹直接多线程备份到网盘。",
+                      "The fast Google Drive client for Mac, built on the open-source rclone.\nBack up cards and folders straight to Drive."),
             attributes: [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor.secondaryLabelColor])
         NSApp.orderFrontStandardAboutPanel(options: [
             .applicationName: "CloudFerry",
@@ -423,9 +523,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         ])
         NSApp.activate(ignoringOtherApps: true)
     }
+    @objc private func menuCheckUpdates() { UpdateChecker.shared.checkNow() }
+    @objc private func menuMoveToApplications() { AppMover.offerIfNeeded(over: windowController.window, force: true) }
     @objc private func showPreferences() { rootSplit?.selectSection(.settings) }
+    @objc private func menuRetryFailed() { engine.retryFailed() }
+    @objc private func menuClearFinished() {
+        if engine.failedJobs.isEmpty { engine.clearFinished(); return }
+        // Failed tasks too? Ask on the Transfers page (the tasks stay in History either way)
+        showMainWindow()
+        rootSplit?.selectSection(.transfers)
+        (rootSplit?.currentVC as? TransfersVC)?.clearFinishedTapped()
+    }
+
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        switch item.action {
+        case #selector(togglePause):
+            // The status menu keeps its own sentence-case title (set in updateStatusItem)
+            if item !== pauseItem { item.title = engine.globalPaused ? L("全部继续", "Resume All") : L("全部暂停", "Pause All") }
+            // Nothing to pause on an empty queue (a stray ⌥⌘P would silently hold the next card)
+            return engine.globalPaused || engine.jobs.contains { !$0.status.isFinal }
+        case #selector(menuRetryFailed):
+            return !engine.failedJobs.isEmpty
+        case #selector(menuClearFinished):
+            // ⌘⌫ belongs to text fields and to Browse (delete) when they're in front
+            if NSApp.keyWindow?.firstResponder is NSText { return false }
+            if NSApp.keyWindow === windowController?.window, rootSplit?.currentSection == .browse { return false }
+            return engine.jobs.contains { $0.status.isFinal }
+        case #selector(menuSetUpDrive), #selector(menuConnect):
+            // "Set Up Google Drive…" / "Connect Google Drive…" wait while a sign-in is running (only one at a time)
+            return !engine.connecting
+        default:
+            return true
+        }
+    }
     @objc private func menuNewTransfer() { rootSplit?.newTransfer() }
     @objc private func menuConnect() { rootSplit?.connectDrive() }
+    @objc private func menuSetUpDrive() { showOnboarding(nil) }
+
     @objc private func menuRefresh() { rootSplit?.refreshCurrent() }
     @objc private func menuFind() { rootSplit?.focusSearch() }
     @objc private func menuPalette() { rootSplit?.showPalette() }
@@ -436,7 +570,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 }
 
 @MainActor
-final class MainWindowController: NSWindowController {
+final class MainWindowController: NSWindowController, NSWindowDelegate {
     init(engine: QueueEngine) {
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1080, height: 760),
@@ -444,17 +578,29 @@ final class MainWindowController: NSWindowController {
             backing: .buffered, defer: false)
         window.title = "CloudFerry"
         window.titleVisibility = .hidden          // 标题文字不画出来（否则会和侧边栏重叠）
-        window.minSize = NSSize(width: 960, height: 640)
         window.titlebarAppearsTransparent = true
         window.toolbarStyle = .unified
+        WindowChrome.install(on: window)          // macOS 26+: empty toolbar → window buttons sit inside the floating sidebar
+        // Full-size content view: content size == frame size. Set via contentMinSize — with a toolbar, AppKit's
+        // minSize conversion adds the toolbar height and the minimum would grow to 960×660.
+        window.contentMinSize = WindowChrome.minimumContentSize
         window.isMovableByWindowBackground = false
         window.contentViewController = RootSplitVC(engine: engine)
         super.init(window: window)
+        window.delegate = self
         // 记忆窗口大小/位置；首次启动才居中
-        window.setFrameAutosaveName("CloudFerryMain")
+        if !isTestDataDir { window.setFrameAutosaveName("CloudFerryMain") }   // tests must not move the real window
         if window.frame.origin == .zero { window.center() }
     }
     required init?(coder: NSCoder) { fatalError() }
+
+    /// Full screen: let the (empty) chrome toolbar hide with the menu bar instead of leaving an empty band.
+    func window(_ window: NSWindow, willUseFullScreenPresentationOptions proposedOptions: NSApplication.PresentationOptions = []) -> NSApplication.PresentationOptions {
+        guard window.toolbar != nil else { return proposedOptions }
+        return proposedOptions.union([.autoHideToolbar, .autoHideMenuBar, .fullScreen])
+    }
+    func windowDidEnterFullScreen(_ notification: Notification) { (window?.contentViewController as? RootSplitVC)?.chromeDidChange() }
+    func windowDidExitFullScreen(_ notification: Notification) { (window?.contentViewController as? RootSplitVC)?.chromeDidChange() }
 }
 
 @MainActor
@@ -470,14 +616,51 @@ final class RootSplitVC: NSSplitViewController {
     init(engine: QueueEngine) {
         self.engine = engine
         super.init(nibName: nil, bundle: nil)
+        if WindowChrome.usesFloatingSidebar {
+            let sv = ChromeSplitView()
+            sv.isVertical = true
+            sv.dividerStyle = .thin
+            splitView = sv
+        }
     }
     required init?(coder: NSCoder) { fatalError() }
+
+    /// macOS 26+: one backdrop behind both panes, so the floating sidebar panel sits on a seamless background.
+    private var sharedBackdrop: BackdropView?
 
     override func viewDidLoad() {
         super.viewDidLoad()
         sidebar = SidebarVC(engine: engine) { [weak self] section in self?.selectSection(section) }
+        // Minimum window size, enforced by the layout itself: constraint-driven window resizes ignore contentMinSize.
+        // Pages used to fill their column at priority 750 (above the window's "stay put" 500) and shrank the window
+        // below 960 pt (Help: 880, or 649 with the sidebar hidden); makeVScroll now fills at 255, and this keeps
+        // any future page constraint from doing the same.
+        let minimum = WindowChrome.minimumContentSize
+        NSLayoutConstraint.activate([
+            view.widthAnchor.constraint(greaterThanOrEqualToConstant: minimum.width),
+            view.heightAnchor.constraint(greaterThanOrEqualToConstant: minimum.height),
+        ])
 
-        let sidebarItem = NSSplitViewItem(sidebarWithViewController: sidebar)
+        let sidebarItem: NSSplitViewItem
+        if WindowChrome.usesFloatingSidebar {
+            // A plain item: a sidebar-behaviour item gets wrapped in a system glass column on macOS 26+,
+            // which would put glass behind our own glass panel (darker strip + divider line around it).
+            sidebarItem = NSSplitViewItem(viewController: sidebar)
+            // The page, not the sidebar, takes extra width — also when a page caps its column narrower than the pane
+            // (Help, Settings…): the column fill (255) must not widen the sidebar to its maximum.
+            sidebarItem.holdingPriority = WindowChrome.sidebarHoldingPriority
+            sidebarItem.collapseBehavior = .preferResizingSiblingsWithFixedSplitView
+            let bg = BackdropView()
+            bg.translatesAutoresizingMaskIntoConstraints = false
+            view.addSubview(bg, positioned: .below, relativeTo: nil)
+            NSLayoutConstraint.activate([
+                bg.topAnchor.constraint(equalTo: view.topAnchor), bg.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+                bg.leadingAnchor.constraint(equalTo: view.leadingAnchor), bg.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            ])
+            sharedBackdrop = bg
+        } else {
+            sidebarItem = NSSplitViewItem(sidebarWithViewController: sidebar)
+        }
         sidebarItem.minimumThickness = 208
         sidebarItem.maximumThickness = 248
         sidebarItem.canCollapse = true
@@ -486,7 +669,7 @@ final class RootSplitVC: NSSplitViewController {
         let contentItem = NSSplitViewItem(viewController: container)
         addSplitViewItem(contentItem)
 
-        let restored = UserDefaults.standard.string(forKey: "cf.section").flatMap { AppSection(rawValue: $0) }
+        let restored = Prefs.string(forKey: "cf.section").flatMap { AppSection(rawValue: $0) }
         let envSection = ProcessInfo.processInfo.environment["CLOUDFERRY_SECTION"].flatMap { AppSection(rawValue: $0) }
         selectSection(envSection ?? restored ?? .transfers)
 
@@ -498,11 +681,65 @@ final class RootSplitVC: NSSplitViewController {
                 self.selectSection(self.currentSection)
             }
         }
+        // Open Browse at a location (History / Transfers / notifications post this; see FolderSizes.swift)
+        NotificationCenter.default.addObserver(forName: .cfRevealInBrowse, object: nil, queue: .main) { [weak self] n in
+            let remote = n.userInfo?["remote"] as? String, path = n.userInfo?["path"] as? String ?? ""
+            let select = n.userInfo?["select"] as? String
+            MainActor.assumeIsolated {
+                guard let self, let remote else { return }
+                // From a notification or the menu bar the app may be in the background
+                if !isTestDataDir { NSApp.activate(ignoringOtherApps: true) }
+                self.view.window?.makeKeyAndOrderFront(nil)
+                self.selectSection(.browse)
+                (self.currentVC as? BrowseVC)?.reveal(remote: remote, path: path, select: select)
+            }
+        }
+    }
+
+    // MARK: Sidebar collapse + chrome geometry
+
+    var isSidebarCollapsed: Bool { splitViewItems.first?.isCollapsed ?? false }
+    var sidebarView: NSView { sidebar.view }
+    /// Floating panel and brand block frames in window coordinates (self-test).
+    func sidebarGeometry() -> (panel: NSRect, brand: NSRect) { sidebar.geometryInWindow() }
+
+    func setSidebarCollapsed(_ collapsed: Bool, animated: Bool) {
+        guard let item = splitViewItems.first, item.isCollapsed != collapsed else { return }
+        if animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.25
+                ctx.allowsImplicitAnimation = true
+                item.animator().isCollapsed = collapsed
+                container.updatePageTopClearance(animated: true, sidebarCollapsed: collapsed)
+            }
+        } else {
+            item.isCollapsed = collapsed
+            container.updatePageTopClearance(animated: false, sidebarCollapsed: collapsed)
+        }
+    }
+
+    /// ⌃⌘S / View → Toggle Sidebar. The macOS 26+ sidebar is a plain split item, so handle it here.
+    override func toggleSidebar(_ sender: Any?) {
+        guard WindowChrome.usesFloatingSidebar else { super.toggleSidebar(sender); return }
+        setSidebarCollapsed(!isSidebarCollapsed, animated: true)
+    }
+    override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
+        if item.action == #selector(toggleSidebar(_:)) { return true }
+        return super.validateUserInterfaceItem(item)
+    }
+    override func splitViewDidResizeSubviews(_ notification: Notification) {
+        super.splitViewDidResizeSubviews(notification)
+        container.updatePageTopClearance(animated: false)
+    }
+    /// Window buttons moved (full screen, toolbar change…): re-place the brand and page clearance.
+    func chromeDidChange() {
+        sidebar.view.needsLayout = true
+        container.view.needsLayout = true
     }
 
     func selectSection(_ section: AppSection) {
         currentSection = section
-        UserDefaults.standard.set(section.rawValue, forKey: "cf.section")
+        Prefs.set(section.rawValue, forKey: "cf.section")
         let vc = contentVCs[section] ?? make(section)
         contentVCs[section] = vc
         container.setContent(vc)
@@ -511,18 +748,52 @@ final class RootSplitVC: NSSplitViewController {
 
     // 菜单/快捷键入口
     func newTransfer() { selectSection(.transfers); (currentVC as? TransfersVC)?.presentNewSheet() }
-    func connectDrive() { selectSection(.remotes); (currentVC as? RemotesVC)?.presentAddRemote() }
-    /// 「换成你自己的 Google 通道」向导
+    /// "Connect Google Drive…": the onboarding flow (no Drive yet → Welcome; otherwise → Choose for the default Drive)
+    func connectDrive() {
+        let drive = engine.remote(named: engine.defaultDestRemote ?? "").flatMap { $0.isDrive ? $0 : nil } ?? engine.remotes.first(where: { $0.isDrive })
+        showOnboarding(step: drive == nil ? .welcome : .choose, remote: drive?.name)
+    }
+
+    /// The topmost sheet (so new sheets stack on whatever is showing instead of failing)
+    private var topPresenter: NSViewController {
+        var vc: NSViewController = self
+        while let next = vc.presentedViewControllers?.last { vc = next }
+        return vc
+    }
+
+    func showOnboarding(step: OnboardingVC.Step = .welcome, remote: String? = nil, urls: [URL] = []) {
+        let top = topPresenter
+        // Already open (maybe under the own-key wizard): hand it the new items instead of opening a second copy
+        var vc: NSViewController? = top
+        while let v = vc {
+            if let onb = v as? OnboardingVC { onb.addPendingURLs(urls); return }
+            vc = v.presentingViewController
+        }
+        // A sign-in is running in another sheet (wizard / Sign in again), which is showing: let it finish
+        if engine.connecting { NSSound.beep(); return }
+        top.presentAsSheet(OnboardingVC(engine: engine, remote: remote, urls: urls, start: step))
+    }
+
+    /// "Use your own Google key" wizard (also opened with a client_secret JSON from Finder / the Dock).
+    /// An own-key remote with no new credentials just needs to sign in again with the key it has.
     func openClientSetup(_ remote: String? = nil, credentials: GoogleClientCredentials? = nil,
                          sourceName: String? = nil, autoConnect: Bool = false) {
-        selectSection(.remotes)
-        currentVC?.presentAsModalWindow(ClientSetupVC(engine: engine, preselect: remote, prefill: credentials,
-                                                      prefillSource: sourceName, autoConnect: autoConnect))
+        if credentials == nil, let r = remote, let rem = engine.remote(named: r), rem.usesOwnClient {
+            reauthorize(r); return
+        }
+        topPresenter.presentAsSheet(ClientSetupVC(engine: engine, preselect: remote, prefill: credentials,
+                                                  prefillSource: sourceName, autoConnect: autoConnect))
     }
-    /// 授权失效时：还在用公用通道 → 打开向导；已是自己的通道 → 普通重新连接
+
+    /// Sign in to Google again, keeping the remote's key
+    func reauthorize(_ remote: String) {
+        topPresenter.presentAsSheet(ReauthorizeVC(engine: engine, remote: remote))
+    }
+
+    /// Sign-in expired: sign in again with the same key (the sheet also offers "Use my own key…" for shared remotes)
     func reconnectBestWay() {
-        let target = engine.remote(named: engine.defaultDestRemote ?? "") ?? engine.remotes.first(where: { $0.isDrive })
-        if let t = target, t.isDrive, !t.usesOwnClient { openClientSetup(t.name) } else { connectDrive() }
+        let target = engine.remote(named: engine.defaultDestRemote ?? "").flatMap { $0.isDrive ? $0 : nil } ?? engine.remotes.first(where: { $0.isDrive })
+        if let t = target { reauthorize(t.name) } else { showOnboarding() }
     }
     func refreshCurrent() { (currentVC as? Refreshable)?.refreshOnShow() }
     func focusSearch() { selectSection(.browse); (currentVC as? BrowseVC)?.focusSearch() }
@@ -548,7 +819,10 @@ protocol Refreshable: AnyObject { func refreshOnShow() }
 @MainActor
 final class ContainerVC: NSViewController {
     private var current: NSViewController?
-    override func loadView() { view = BackdropView() }
+    /// Page top pin; its constant keeps non-scrolling pages clear of the window buttons when the sidebar is hidden.
+    private var topPin: NSLayoutConstraint?
+    // macOS 26+: transparent — the split controller draws one shared backdrop behind both panes.
+    override func loadView() { view = WindowChrome.usesFloatingSidebar ? NSView() : BackdropView() }
 
     func setContent(_ vc: NSViewController) {
         if current === vc { (vc as? Refreshable)?.refreshOnShow(); return }
@@ -557,15 +831,58 @@ final class ContainerVC: NSViewController {
         addChild(vc)
         vc.view.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(vc.view)
+        let top = vc.view.topAnchor.constraint(equalTo: view.topAnchor, constant: pageTopClearance(for: vc))
         NSLayoutConstraint.activate([
-            vc.view.topAnchor.constraint(equalTo: view.topAnchor),
+            top,
             vc.view.bottomAnchor.constraint(equalTo: view.bottomAnchor),
             vc.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             vc.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
         ])
+        topPin = top
         current = vc
         if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { fadeIn(vc.view) }
         (vc as? Refreshable)?.refreshOnShow()
+    }
+
+    override func viewDidLayout() {
+        super.viewDidLayout()
+        trimToolbarSafeArea()
+        updatePageTopClearance(animated: false)
+    }
+
+    /// The chrome toolbar is empty: give the pages the safe area of a plain titlebar so they keep their
+    /// position (scroll views inset their content by the safe area). Full screen (toolbar hidden) → unchanged.
+    private func trimToolbarSafeArea() {
+        guard let w = view.window, w.toolbar != nil else { return }
+        let inherited = view.safeAreaInsets.top - view.additionalSafeAreaInsets.top
+        let extra = min(inherited, WindowChrome.plainTitlebarHeight(for: w)) - inherited
+        if abs(view.additionalSafeAreaInsets.top - extra) > 0.5 {
+            var insets = view.additionalSafeAreaInsets
+            insets.top = extra
+            view.additionalSafeAreaInsets = insets
+        }
+    }
+
+    private func pageTopClearance(for vc: NSViewController, sidebarCollapsed: Bool? = nil) -> CGFloat {
+        let collapsed = sidebarCollapsed ?? (parent as? NSSplitViewController)?.splitViewItems.first?.isCollapsed ?? false
+        let bottom = WindowChrome.titlebarControlsFrame(in: view).map { WindowChrome.verticalOffsets(of: $0, in: view).bottom }
+        return WindowChrome.pageTopClearance(sidebarCollapsed: collapsed, pageIsScrollView: vc.view is NSScrollView,
+                                             safeAreaTop: view.safeAreaInsets.top, controlsBottom: bottom)
+    }
+
+    func updatePageTopClearance(animated: Bool, sidebarCollapsed: Bool? = nil) {
+        guard let vc = current, let pin = topPin else { return }
+        let want = pageTopClearance(for: vc, sidebarCollapsed: sidebarCollapsed)
+        guard abs(pin.constant - want) > 0.5 else { return }
+        if animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.25
+                ctx.allowsImplicitAnimation = true
+                pin.animator().constant = want
+            }
+        } else {
+            pin.constant = want
+        }
     }
 }
 
@@ -591,11 +908,18 @@ final class SidebarVC: NSViewController {
     // 侧边栏用系统「侧边栏材质」：深色下是磨砂半透明，透出一点桌面颜色（和访达一致）
     /// 侧边栏内容实际放在这里（macOS 26+ 是一块悬浮的 Liquid Glass 面板）
     private var panel: NSView!
+    /// The visible panel (the glass view on macOS 26+, the material view before).
+    private var panelFrameView: NSView!
+    /// Floating-panel insets from the window edges (top, leading, bottom); macOS 26+ only.
+    private var panelInsetConstraints: [NSLayoutConstraint] = []
+    private var brand: NSView!
+    private var brandTop: NSLayoutConstraint!
 
     override func loadView() {
-        let root = BackdropView()
-        if #available(macOS 26.0, *) {
-            // 悬浮玻璃面板：四周留 8pt，圆角 18，红黄绿按钮落在面板里（和 macOS 26 的访达一致）
+        if WindowChrome.usesFloatingSidebar, #available(macOS 26.0, *) {
+            // Transparent root: the split controller draws one backdrop behind the sidebar and the page.
+            let root = NSView()
+            // 悬浮玻璃面板：离窗口边缘 8pt，圆角 18。红黄绿按钮由系统放在工具栏高度的位置，正好落在面板里、四周留白均匀
             let glass = NSGlassEffectView()
             glass.cornerRadius = 18
             glass.style = .regular
@@ -605,16 +929,22 @@ final class SidebarVC: NSViewController {
             glass.contentView = inner
             inner.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(glass)
-            NSLayoutConstraint.activate([
-                glass.topAnchor.constraint(equalTo: root.topAnchor, constant: 8),
-                glass.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 8),
+            let inset = WindowChrome.panelInset
+            panelInsetConstraints = [
+                glass.topAnchor.constraint(equalTo: root.topAnchor, constant: inset),
+                glass.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: inset),
+                glass.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -inset),
+            ]
+            NSLayoutConstraint.activate(panelInsetConstraints + [
                 glass.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -4),
-                glass.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -8),
                 inner.topAnchor.constraint(equalTo: glass.topAnchor), inner.bottomAnchor.constraint(equalTo: glass.bottomAnchor),
                 inner.leadingAnchor.constraint(equalTo: glass.leadingAnchor), inner.trailingAnchor.constraint(equalTo: glass.trailingAnchor),
             ])
             panel = inner
+            panelFrameView = glass
+            view = root
         } else {
+            let root = BackdropView()
             let v = NSVisualEffectView()
             v.material = .sidebar
             v.blendingMode = .behindWindow
@@ -626,13 +956,45 @@ final class SidebarVC: NSViewController {
                 v.leadingAnchor.constraint(equalTo: root.leadingAnchor), v.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             ])
             panel = v
+            panelFrameView = v
+            view = root
         }
-        view = root
+    }
+
+    override func viewDidLayout() {
+        super.viewDidLayout()
+        updateChromeGeometry()
+    }
+
+    /// Places the floating panel and the brand block from the real window-button geometry
+    /// (no hard-coded titlebar height). Runs on every layout pass; only touches constraints that changed.
+    func updateChromeGeometry() {
+        guard brandTop != nil, view.window != nil else { return }
+        let controls = WindowChrome.titlebarControlsFrame(in: view)
+        var inset: CGFloat = 0
+        if !panelInsetConstraints.isEmpty {
+            let left = controls.map { $0.minX - view.bounds.minX }
+            let top = controls.map { WindowChrome.verticalOffsets(of: $0, in: view).top }
+            inset = WindowChrome.panelInset(controlsLeft: left, controlsTop: top)
+            for (i, c) in panelInsetConstraints.enumerated() {
+                let want = i == 2 ? -inset : inset
+                if abs(c.constant - want) > 0.25 { c.constant = want }
+            }
+        }
+        let bottomInPanel = controls.map { WindowChrome.verticalOffsets(of: $0, in: view).bottom - inset }
+        let want = WindowChrome.brandTop(controlsBottomInPanel: bottomInPanel)
+        if abs(brandTop.constant - want) > 0.25 { brandTop.constant = want }
+    }
+
+    /// Panel and brand frames in window coordinates.
+    func geometryInWindow() -> (panel: NSRect, brand: NSRect) {
+        view.layoutSubtreeIfNeeded()
+        return (panelFrameView.convert(panelFrameView.bounds, to: nil), brand.convert(brand.bounds, to: nil))
     }
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        // 品牌区：放在窗口红黄绿按钮的下方（顶部留 52pt），不再和它们重叠
+        // 品牌区：按红黄绿按钮的实际位置放在它们下方（见 updateChromeGeometry），不再写死偏移
         let logo = NSImageView(image: makeLogoImage(size: 30))
         logo.wantsLayer = true; logo.layer?.cornerRadius = 7; logo.layer?.masksToBounds = true
         logo.widthAnchor.constraint(equalToConstant: 30).isActive = true
@@ -640,6 +1002,7 @@ final class SidebarVC: NSViewController {
         let name = makeLabel("CloudFerry", size: 15, weight: .bold)
         let tag = makeLabel(L("储存卡 → 云端", "Cards → cloud"), size: 11, color: .tertiaryLabelColor)
         let brand = hstack([logo, vstack([name, tag], spacing: 0)], spacing: 10)
+        self.brand = brand
 
         var navChildren: [NSView] = []
         for (gi, group) in AppSection.groups.enumerated() {
@@ -680,8 +1043,9 @@ final class SidebarVC: NSViewController {
         panel.addSubview(brand)
         panel.addSubview(nav)
         panel.addSubview(footer)
+        brandTop = brand.topAnchor.constraint(equalTo: panel.topAnchor, constant: WindowChrome.fallbackBrandTop)
         NSLayoutConstraint.activate([
-            brand.topAnchor.constraint(equalTo: panel.topAnchor, constant: 44),
+            brandTop,
             brand.leadingAnchor.constraint(equalTo: panel.leadingAnchor, constant: 20),
             nav.topAnchor.constraint(equalTo: brand.bottomAnchor, constant: 18),
             nav.leadingAnchor.constraint(equalTo: panel.leadingAnchor, constant: 10),
@@ -734,13 +1098,18 @@ final class SidebarVC: NSViewController {
         pathLabel.toolTip = engine.rclonePath
         let color: NSColor = engine.ready ? .systemGreen : (engine.lastError != nil ? .systemRed : .systemOrange)
         statusDot.layer?.backgroundColor = color.cgColor
-        // 侧边栏角标：正在传输显示百分比；否则显示排队数
-        if let a = engine.activeJob, a.hasSizeInfo {
-            items[.transfers]?.setBadge("\(Int(a.progress * 100))%")
-        } else {
-            let n = engine.jobs.filter { !$0.status.isFinal }.count
-            items[.transfers]?.setBadge(n > 0 ? "\(n)" : nil)
+        // 侧边栏角标：正在传输显示百分比；否则显示排队数；完成 ✓ / 有失败 !（看过队列后消失）
+        let pending = engine.jobs.filter { !$0.status.isFinal }.count
+        let badge: String?
+        switch engine.queueState {
+        case .running:
+            if let a = engine.activeJob, a.hasSizeInfo { badge = "\(Int(a.progress * 100))%" } else { badge = pending > 0 ? "\(pending)" : nil }
+        case .verifying, .waiting, .paused:
+            badge = pending > 0 ? "\(pending)" : nil
+        case .done, .doneWithIssues, .idle:
+            badge = engine.attentionBadge ?? (pending > 0 ? "\(pending)" : nil)
         }
+        items[.transfers]?.setBadge(badge)
     }
 }
 

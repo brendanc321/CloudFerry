@@ -359,6 +359,7 @@ final class LiveTelemetryCard: CardBox {
 
     private let speedBig = makeLabel("—")
     private let speedBits = makeLabel("", color: .secondaryLabelColor)
+    private let limitPill = Pill("", tint: .systemOrange, symbol: "speedometer")   // v1.4: "Limited to 20.0 MB/s"
     private let avgValue = fixedLabel(96, color: .labelColor, align: .left)
     private let peakValue = fixedLabel(96, color: .labelColor, align: .left)
     private let connValue = fixedLabel(96, color: .labelColor, align: .left)
@@ -393,7 +394,7 @@ final class LiveTelemetryCard: CardBox {
     init() {
         super.init(title: nil)
         stack.spacing = 16
-        windowSeg.selectedSegment = UserDefaults.standard.integer(forKey: "cf.chartWindow") == 1 ? 1 : 0
+        windowSeg.selectedSegment = Prefs.integer(forKey: "cf.chartWindow") == 1 ? 1 : 0
         windowSeg.controlSize = .small
         windowSeg.selectedSegmentBezelColor = Theme.accent
         windowSeg.target = self; windowSeg.action = #selector(windowChanged)
@@ -415,11 +416,12 @@ final class LiveTelemetryCard: CardBox {
             kl.widthAnchor.constraint(equalToConstant: 44).isActive = true
             return hstack([kl, v], spacing: 6)
         }
-        let left = vstack([speedBig, speedBits,
+        let left = vstack([speedBig, speedBits, limitPill,
                            vstack([kv(L("平均", "Avg"), avgValue), kv(L("峰值", "Peak"), peakValue),
                                    kv(L("连接", "Conns"), connValue), kv(L("已运行", "Running"), elapsedValue)], spacing: 5)],
                           spacing: 4)
         left.setCustomSpacing(14, after: speedBits)
+        left.setCustomSpacing(14, after: limitPill)
         left.translatesAutoresizingMaskIntoConstraints = false
         left.widthAnchor.constraint(equalToConstant: 214).isActive = true
         chart.translatesAutoresizingMaskIntoConstraints = false
@@ -436,7 +438,7 @@ final class LiveTelemetryCard: CardBox {
             metricBlock(title: L("已传输", "Transferred"), value: bytesValue, detail: bytesDetail),
             metricBlock(title: L("文件", "Files"), value: filesValue, detail: filesDetail),
             metricBlock(title: L("预计剩余", "Time left"), value: etaValue, detail: etaDetail),
-            metricBlock(title: L("今日已上传", "Uploaded today"), value: todayValue, detail: vstack([todayBar, todayDetail], spacing: 5)),
+            metricBlock(title: L("24 小时内已上传", "Uploaded · 24 h"), value: todayValue, detail: vstack([todayBar, todayDetail], spacing: 5)),
         ]
         var row: [NSView] = []
         for (i, t) in tiles.enumerated() {
@@ -489,31 +491,43 @@ final class LiveTelemetryCard: CardBox {
     required init?(coder: NSCoder) { fatalError() }
 
     @objc private func windowChanged() {
-        UserDefaults.standard.set(windowSeg.selectedSegment, forKey: "cf.chartWindow")
+        Prefs.set(windowSeg.selectedSegment, forKey: "cf.chartWindow")
         chart.windowSize = windowSeg.selectedSegment == 1 ? 300 : 60
     }
 
-    /// 有正在传的任务才算「活跃」；没有时只显示今日/本次的汇总
+    /// 有正在传的任务才算「活跃」；没有时 live values go idle ("—") and avg/peak describe the last run
     func update(_ engine: QueueEngine) {
         self.engine = engine
         let active = engine.activeJob
         let isLive = active != nil
+        let state = engine.queueState
         pulse.active = isLive
-        recTag.attributedStringValue = osdString(isLive ? "REC" : (engine.globalPaused ? "PAUSE" : "STBY"),
-                                                 color: isLive ? Theme.rec : .tertiaryLabelColor)
+        let tag: String
+        switch state {
+        case .running: tag = isLive ? "REC" : "END"
+        case .verifying: tag = "CHK"
+        case .waiting: tag = "WAIT"
+        case .paused: tag = "PAUSE"
+        case .done, .doneWithIssues: tag = "END"
+        case .idle: tag = "STBY"
+        }
+        recTag.attributedStringValue = osdString(tag, color: isLive ? Theme.rec : .tertiaryLabelColor)
         tcTag.attributedStringValue = osdString("TC " + Format.timecode(isLive ? engine.liveElapsed : nil),
                                                 color: isLive ? .secondaryLabelColor : .tertiaryLabelColor)
         chart.live = isLive
         chart.values = engine.speedHistory
+        limitPill.isHidden = engine.speedLimitChipText == nil
+        if let t = engine.speedLimitChipText { limitPill.setText(t) }
 
         if let j = active {
             headDetail.stringValue = "· " + j.sourceLabel + "  →  " + j.destLabel
             speedBig.stringValue = Format.speed(j.speed)
             speedBig.textColor = Theme.accent
             speedBits.stringValue = "≈ " + Format.bits(j.speed)
-            let nz = engine.speedHistory.suffix(chart.windowSize).filter { $0 > 0 }
+            // This run only: samples from an earlier run (still on the chart) don't count
+            let nz = engine.runSpeedSamples(window: chart.windowSize).filter { $0 > 0 }
             avgValue.stringValue = nz.isEmpty ? "—" : Format.speed(nz.reduce(0, +) / Double(nz.count))
-            peakValue.stringValue = Format.speed(max(engine.peakSpeed, j.speed, engine.speedHistory.max() ?? 0))
+            peakValue.stringValue = Format.speed(max(engine.peakSpeed, j.speed))
             connValue.stringValue = "\(engine.liveFiles.count) / \(j.settings.transfers)"
             connValue.toolTip = L("正在同时传的文件数 / 设置里的并发上限", "Files moving right now / concurrency limit in Settings")
             elapsedValue.stringValue = Format.timecode(engine.liveElapsed)
@@ -533,30 +547,56 @@ final class LiveTelemetryCard: CardBox {
             etaValue.stringValue = Format.timecode(j.etaSeconds)
             etaValue.toolTip = Format.remaining(j.etaSeconds)
             etaDetail.stringValue = j.etaSeconds.map { L("约 ", "≈ ") + Format.clock(Date().addingTimeInterval(Double($0))) + L(" 完成", " finish") } ?? L("速度稳定后估算", "Estimating…")
+            // Whole-queue forecast when more tasks follow this one
+            etaDetail.toolTip = nil
+            if engine.jobs.contains(where: { $0.status == .queued }), let f = engine.queueForecast() {
+                etaDetail.stringValue = QueueEngine.forecastPhrase(f, sentence: true, pausedNote: false)
+                etaDetail.toolTip = L("按最近的速度估算整个队列；包含 Google 每日上限造成的暂停。", "Whole queue at the recent speed, including pauses for Google's daily cap.")
+                    + (QueueEngine.forecastPausedNote(f).map { " " + $0 } ?? "")
+            }
         } else {
-            headDetail.stringValue = engine.globalPaused ? L("· 已全部暂停", "· All paused") : L("· 当前没有任务在传", "· Nothing transferring")
+            switch state {
+            case .running: headDetail.stringValue = L("· 正在收尾…", "· Finishing up…")
+            case .verifying: headDetail.stringValue = L("· 正在与网盘核对上传结果…", "· Checking uploads against the cloud…")
+            case .waiting(.retry(let d)): headDetail.stringValue = L("· 等待自动重试（", "· Waiting to retry (") + Format.relative(d) + L("）", ")")
+            case .waiting(.dailyCap(let d)): headDetail.stringValue = L("· 已到每日上限，", "· Daily cap reached; resumes ") + (d.map { Format.clockDay($0) } ?? "—") + L(" 自动续传", "")
+            case .waiting(.card(let name)): headDetail.stringValue = L("· 等待插入储存卡「\(name)」", "· Waiting for card “\(name)”")
+            case .paused: headDetail.stringValue = L("· 已暂停", "· Paused")
+            case .idle, .done, .doneWithIssues: headDetail.stringValue = L("· 当前没有任务在传", "· Nothing transferring")
+            }
             speedBig.stringValue = "—"
             speedBig.textColor = .tertiaryLabelColor
             speedBits.stringValue = L("空闲", "Idle")
-            let nz = engine.speedHistory.filter { $0 > 0 }
-            avgValue.stringValue = nz.isEmpty ? "—" : Format.speed(nz.reduce(0, +) / Double(nz.count))
-            peakValue.stringValue = engine.peakSpeed > 0 ? Format.speed(engine.peakSpeed) : "—"
+            // Avg / peak of the run in progress, else of the last run (never stale numbers from long ago)
+            let last = engine.lastRun
+            let nz = engine.runSpeedSamples(window: 300).filter { $0 > 0 }
+            if !nz.isEmpty {
+                avgValue.stringValue = Format.speed(nz.reduce(0, +) / Double(nz.count))
+                peakValue.stringValue = engine.peakSpeed > 0 ? Format.speed(engine.peakSpeed) : "—"
+            } else {
+                avgValue.stringValue = last?.avgSpeed.map { Format.speed($0) } ?? "—"
+                peakValue.stringValue = (last?.peakSpeed ?? 0) > 0 ? Format.speed(last!.peakSpeed) : "—"
+            }
             connValue.stringValue = "0"
             elapsedValue.stringValue = "--:--:--"
-            pctValue.stringValue = "—"; pctBar.progress = 0; pctDetail.stringValue = L("排队 \(engine.queuedCount) 个", "\(engine.queuedCount) queued")
+            let queued = engine.jobs.filter { $0.status == .queued }.count
+            pctValue.stringValue = "—"; pctBar.progress = 0; pctDetail.stringValue = L("排队 \(queued) 个", "\(queued) queued")
             bytesValue.stringValue = Format.bytes(engine.sessionBytes); bytesDetail.stringValue = L("本次打开 App 以来", "Since app launch")
             let doneJobs = engine.jobs.filter { $0.status == .completed }.count
             filesValue.stringValue = "\(doneJobs)"; filesDetail.stringValue = L("个任务已完成", "tasks done"); filesDetail.textColor = .secondaryLabelColor
-            etaValue.stringValue = "--:--:--"; etaDetail.stringValue = ""
+            etaValue.stringValue = "--:--:--"
+            let f = engine.queueForecast()
+            etaDetail.stringValue = f.map { QueueEngine.forecastPhrase($0, sentence: true, pausedNote: false) } ?? ""
+            etaDetail.toolTip = f.flatMap { QueueEngine.forecastPausedNote($0) }
         }
+        let cap = QueueEngine.dailyCapBytes
         let today = engine.todayUploaded
         todayValue.stringValue = Format.bytes(today)
-        todayValue.textColor = today > 650_000_000_000 ? Theme.warning : .labelColor
-        todayBar.progress = min(1, Double(today) / 750_000_000_000)
-        let left = max(0, 750_000_000_000 - today)
-        todayDetail.stringValue = L("今天还能传 ", "") + Format.bytes(left) + L("", " left today")
-        let capTip = L("Google Drive 每个账号每天约 750GB 上传上限。到了上限 App 会自动暂停，第二天续传。",
-                       "Google Drive allows ~750GB of uploads per account per day. The app pauses at the cap and resumes next day.")
+        todayValue.textColor = today > cap - 100_000_000_000 ? Theme.warning : .labelColor
+        todayBar.progress = min(1, Double(today) / Double(cap))
+        todayDetail.stringValue = L("还能传 ", "") + Format.bytes(max(0, cap - today)) + L(" / ", " of ") + Format.bytes(cap) + L("", " left")
+        let capTip = L("Google Drive 每个账号在任意 24 小时内约可上传 \(Format.bytes(cap))（滚动计算）。到了上限，上传到这个网盘的任务会自动暂停，额度恢复后续传。",
+                       "Google Drive allows about \(Format.bytes(cap)) of uploads per account in any rolling 24 hours. At the cap, uploads to that remote pause and resume when quota frees up.")
         todayValue.toolTip = capTip; todayDetail.toolTip = capTip
 
         // 正在传的文件（最多 8 行，行视图复用，避免闪烁）

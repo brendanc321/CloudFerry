@@ -1,9 +1,15 @@
 import AppKit
+import Combine
 
 @MainActor
 final class SettingsVC: NSViewController, Refreshable {
     let engine: QueueEngine
     private var content: NSStackView!
+    // v1.4: "3 waiting tasks use the previous settings · Apply to them"
+    private let staleBar = NSStackView()
+    private let staleLabel = makeLabel("", color: .secondaryLabelColor)
+    private let bwError = makeLabel("", color: .systemRed, multiline: true)
+    private var staleSub: AnyCancellable?
     private var ramBar: GradientProgressBar!
     private var ramLabel = makeLabel("", size: 12, weight: .medium, mono: true)
     private var ramNote = makeLabel("", size: 11, color: .secondaryLabelColor, multiline: true)
@@ -17,7 +23,21 @@ final class SettingsVC: NSViewController, Refreshable {
         content = stack
         view = scroll
     }
-    override func viewDidLoad() { super.viewDidLoad(); rebuild() }
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        staleLabel.font = Typo.caption
+        bwError.font = Typo.caption
+        let apply = CFButton(L("全部改用当前设置", "Apply current settings"), style: .secondary, size: .small) { [weak self] in self?.engine.applyCurrentSettingsToPending() }
+        staleBar.setViews([symbolView("slider.horizontal.3", color: .systemOrange, size: 11)!, staleLabel, apply], in: .leading)
+        staleBar.spacing = 8; staleBar.alignment = .centerY
+        rebuild()
+        staleSub = engine.uiChange.sink { [weak self] in self?.updateStaleBar() }
+    }
+    private func updateStaleBar() {
+        let n = engine.pendingJobsWithOlderSettings.count
+        staleBar.isHidden = n == 0
+        if n > 0 { staleLabel.stringValue = L("\(n) 个等待中的任务用的是之前的设置", "\(n) waiting task(s) use the previous settings") }
+    }
     func refreshOnShow() { rebuild() }
 
     private func s() -> TransferSettings { engine.settings }
@@ -29,12 +49,16 @@ final class SettingsVC: NSViewController, Refreshable {
     private func rebuild() {
         content.arrangedSubviews.forEach { $0.removeFromSuperview() }
         add(pageHeader(L("上传设置", "Settings"),
-                       subtitleText: L("改动自动保存，下一个任务开始生效。每一项下面都有说明。", "Changes save automatically and apply to the next task. Every option has a note.")))
+                       subtitleText: L("改动自动保存。新任务直接使用；已在排队的任务保留原来的设置。",
+                                       "Saved automatically. New tasks use these; waiting tasks keep theirs.")))
+        add(staleBar)
+        updateStaleBar()
         content.setCustomSpacing(24, after: content.arrangedSubviews.last!)
         add(appearanceCard())
         add(headerCard())
         add(connectionCard())
         add(behaviorCard())
+        add(cardBackupsCard())
         let adv = sectionHeader(L("高级参数", "Advanced"), detail: L("一般不用改，选好预设即可", "Usually fine as set by the preset"))
         add(adv)
         content.setCustomSpacing(28, after: content.arrangedSubviews[content.arrangedSubviews.count - 2])
@@ -83,8 +107,8 @@ final class SettingsVC: NSViewController, Refreshable {
                                  maxWidth: 640))
         let tipsToggle = rowToggle(L("在传输页显示小技巧", "Show tips on the Transfers page"),
                                    L("一句话的使用技巧，可以点「下一条」翻看，或点 × 关掉。", "One-line tips; click Next to browse or × to hide."),
-                                   get: { !UserDefaults.standard.bool(forKey: "cf.tipsHidden") },
-                                   set: { UserDefaults.standard.set(!$0, forKey: "cf.tipsHidden"); NotificationCenter.default.post(name: .cfThemeChanged, object: nil) })
+                                   get: { !Prefs.bool(forKey: "cf.tipsHidden") },
+                                   set: { Prefs.set(!$0, forKey: "cf.tipsHidden"); NotificationCenter.default.post(name: .cfThemeChanged, object: nil) })
         card.addDivider()
         card.addRow(tipsToggle)
         return card
@@ -123,9 +147,9 @@ final class SettingsVC: NSViewController, Refreshable {
         for (i, r) in drives.enumerated() {
             if i > 0 { card.addDivider() }
             let own = r.usesOwnClient
-            let pill = Pill(own ? L("你自己的通道", "Your own client") : L("rclone 公用通道", "rclone shared client"),
+            let pill = Pill(own ? SharedKeyCopy.ownPill : SharedKeyCopy.pill,
                             tint: own ? .systemGreen : .systemOrange, symbol: own ? "checkmark" : "exclamationmark.triangle.fill")
-            let switchBtn = CFButton(own ? L("重新授权…", "Re-authorize…") : L("换成我自己的通道…", "Use my own client…"),
+            let switchBtn = CFButton(own ? L("重新授权…", "Re-authorize…") : L("用我自己的通道…", "Use my own key…"),
                                      style: own ? .secondary : .primary, size: .small) { [weak self] in
                 (self?.view.window?.contentViewController as? RootSplitVC)?.openClientSetup(r.name)
             }
@@ -139,12 +163,15 @@ final class SettingsVC: NSViewController, Refreshable {
                     status.textColor = ok ? .systemGreen : .systemRed
                 }
             }
-            let caption = own ? L("用你自己 Google 账号名下的通道上传：不和别人抢配额，不受 rclone 公用通道停用影响。",
-                                  "Uploads use a client under your own Google account: no shared quota, unaffected by the shared client's retirement.")
-                              : L("全球 rclone 用户共用这个通道，会被限速，且将在 2026 年内停止工作。换成自己的约 5 分钟，文件和文件夹都不变。",
-                                  "Shared by every rclone user, rate-limited, and stopping during 2026. Switching takes ~5 minutes; files and folders stay as they are.")
+            let caption = own ? L("用你自己 Google 账号名下的通道上传：只有你在用，不和别的软件一起被限速。",
+                                  "Uploads use a key under your own Google account: only you use it, so it isn't throttled along with other apps.")
+                              : SharedKeyCopy.note + L(" 换成自己的约 5 分钟，文件和文件夹都不变。", " Switching takes about 5 minutes; files and folders stay as they are.")
             let title = makeLabel(r.name); title.font = Typo.rowTitle
-            let textCol = vstack([hstack([title, pill], spacing: 8), captionLabel(caption, maxWidth: 500)], spacing: 4)
+            var head: [NSView] = [title, pill]
+            if let email = engine.accountEmail(for: r.name) {   // which Google account this connection uses
+                head.append(makeLabel(email, size: 12, color: .secondaryLabelColor))
+            }
+            let textCol = vstack([hstack(head, spacing: 8), captionLabel(caption, maxWidth: 500)], spacing: 4)
             textCol.setContentHuggingPriority(.defaultLow, for: .horizontal)
             textCol.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
             add(to: card, hstack([textCol, flexibleSpacer(), test, switchBtn], spacing: 8, alignment: .centerY))
@@ -160,9 +187,9 @@ final class SettingsVC: NSViewController, Refreshable {
               "When a card/SSD is plugged in, detect it and offer one-click backup on the Transfers screen. When off, you can still back up manually from the list."),
             get: { self.engine.autoDetectVolumes }, set: { self.engine.autoDetectVolumes = $0 }))
         card.addDivider()
-        add(to: card, rowToggle(L("储存卡备份到「卡名_日期」文件夹（推荐）", "Back up cards into “CardName_date” folders (recommended)"),
-            L("相机每张卡的照片都叫 IMG_0001 这类名字、卡名也常常一样（如 EOS_DIGITAL、Untitled）。开启后每张卡备份到独立的「卡名_日期」文件夹，不同卡的同名照片绝不会互相覆盖；同一张卡同一天再备份只补传新文件。只对外接储存卡/硬盘生效，电脑里的普通文件夹仍按原名。",
-              "Camera files are all named like IMG_0001 and cards often share a name (EOS_DIGITAL, Untitled). When on, each card goes into its own “CardName_date” folder, so same-named photos from different cards never overwrite each other; backing up the same card again that day only adds new files. Applies to external cards/drives only — regular folders keep their name."),
+        add(to: card, rowToggle(L("其他外接硬盘里的文件放进「盘名_日期」文件夹", "Files from other external drives go into “DriveName_date” folders"),
+            L("从不是相机储存卡的外接硬盘里拖出来的文件，备份到独立的「盘名_日期」文件夹，不同硬盘里的同名文件不会互相覆盖。相机储存卡按下面「储存卡备份」的文件夹结构命名。",
+              "Files dragged from an external drive that isn't a camera card go into their own “DriveName_date” folder, so same-named files from different drives never overwrite each other. Camera cards use the folder layout under Card backups below."),
             get: { self.engine.datedCardFolders }, set: { self.engine.datedCardFolders = $0 }))
         card.addDivider()
         add(to: card, rowToggle(L("上传完成后自动核对", "Auto-check after each upload"),
@@ -171,18 +198,18 @@ final class SettingsVC: NSViewController, Refreshable {
             get: { self.engine.autoVerify }, set: { self.engine.autoVerify = $0 }))
         card.addDivider()
         add(to: card, rowToggle(L("出错后自动重试", "Auto-retry after errors"),
-            L("遇到网络断开等临时问题时，分别在 2 分钟、10 分钟、30 分钟后自动重试，整夜挂机不怕 Wi-Fi 抖动。已传完的文件不会重传。（每日上限、网盘满、授权失效、卡被拔出这类问题不会盲目重试）",
-              "On temporary problems like a network drop, retry automatically after 2, 10 and 30 minutes so overnight runs survive Wi-Fi blips. Finished files aren't re-sent. (Daily cap, full storage, auth failures and unplugged cards are not blindly retried.)"),
+            L("遇到临时问题时，在 2 分钟、10 分钟、30 分钟后各重试一次，之后每 30 分钟一次（次数见「可靠性 → 自动重试次数」）。断网时会等网络恢复后立刻继续。已传完的文件不会重传。（每日上限、网盘满、授权失效、卡被拔出这类问题不会盲目重试）",
+              "On temporary problems, retry after 2, 10 and 30 minutes, then every 30 minutes (how many times: Reliability → Automatic retries). When offline, it continues as soon as the connection is back. Finished files aren't re-sent. (Daily cap, full storage, sign-in problems and unplugged cards are not blindly retried.)"),
             get: { self.engine.autoRetryEnabled }, set: { self.engine.autoRetryEnabled = $0 }))
         card.addDivider()
         add(to: card, rowToggle(L("传输期间阻止 Mac 睡眠", "Keep Mac awake during transfers"),
-            L("传输时阻止系统空闲睡眠，避免整夜挂机被中断；屏幕可以照常熄灭。（笔记本合盖仍会睡眠，需要开盖或接电源+外接显示器）",
-              "Prevent idle system sleep during transfers so overnight runs aren't interrupted; the display can still turn off. (On a laptop, closing the lid still sleeps — keep it open, or use power + an external display.)"),
+            L("传输、等待自动重试、传完后核对期间都阻止系统空闲睡眠，整夜挂机不会被中断；屏幕可以照常熄灭。等每日上限的 24 小时里不阻止睡眠，Mac 醒来后队列会自动接着传。（笔记本合盖仍会睡眠，需要开盖或接电源+外接显示器）",
+              "Prevent idle system sleep while transferring, while waiting to retry and while checking finished uploads, so overnight runs aren't interrupted; the display can still turn off. During a 24-hour daily-cap wait the Mac may sleep; the queue picks up when it wakes. (On a laptop, closing the lid still sleeps — keep it open, or use power + an external display.)"),
             get: { self.engine.keepAwakeEnabled }, set: { self.engine.keepAwakeEnabled = $0 }))
         card.addDivider()
         add(to: card, rowToggle(L("完成 / 失败发送系统通知", "Show system notifications on finish/failure"),
-            L("任务完成、失败或达到每日上限时，发送 macOS 通知；点通知会回到 CloudFerry。",
-              "Send a macOS notification when a task completes, fails, or hits the daily cap; clicking it brings CloudFerry forward."),
+            L("整个队列传完时发一条汇总通知（传了多少、哪些卡可以格式化、哪些需要处理）；授权失效、网盘满、达到每日上限时也会提醒。点通知会回到 CloudFerry。",
+              "One summary notification when the whole queue finishes (how much moved, which cards are safe to format, what needs attention), plus alerts for expired sign-in, full storage and the daily cap. Clicking it brings CloudFerry forward."),
             get: { self.engine.notificationsEnabled }, set: { self.engine.notificationsEnabled = $0 }))
         card.addDivider()
         let loginStatus = makeLabel("", size: 11, color: .systemRed, multiline: true)
@@ -197,6 +224,11 @@ final class SettingsVC: NSViewController, Refreshable {
                 } else { loginStatus.stringValue = "" }
             }))
         add(to: card, loginStatus)
+        card.addDivider()
+        add(to: card, rowToggle(L("每周自动检查更新", "Check for updates automatically (once a week)"),
+            L("最多每周向 GitHub 发一次匿名请求，只有出了新版本才会提示；CloudFerry 不会自己下载或安装任何东西。也可以随时在菜单里点「检查更新…」。",
+              "At most one anonymous request to GitHub a week; you only hear about it when a newer version exists. CloudFerry never downloads or installs anything by itself. You can also use Check for Updates… in the menu any time."),
+            get: { UpdateChecker.automaticChecks }, set: { UpdateChecker.automaticChecks = $0 }))
         return card
     }
 
@@ -215,8 +247,8 @@ final class SettingsVC: NSViewController, Refreshable {
     private func concurrencyCard() -> NSView {
         let card = CardBox(title: L("并发（提速的核心）", "Parallelism (the key to speed)"), systemImage: "square.stack.3d.up")
         add(to: card, rowStepper(L("并发文件数 --transfers", "Parallel files --transfers"),
-            L("同时上传的文件数量。小文件多时调大能明显提速；Google Drive 一般 8–12 最稳，超过 12 建议已自建 client_id，否则易触发 403 限速反而更慢。",
-              "How many files upload at once. Higher helps with many small files; 8–12 is safest for Google Drive. Above 12, use your own client_id or you'll hit 403 rate limits and go slower."),
+            L("同时上传的文件数量。小文件多时调大能明显提速；Google Drive 一般 8–12 最稳，超过 12 建议换成你自己的 Google 通道，否则易触发 403 限速反而更慢。",
+              "How many files upload at once. Higher helps with many small files; 8–12 is safest for Google Drive. Above 12, use your own Google key or you'll hit 403 rate limits and go slower."),
             min: 1, max: 32, get: { self.s().transfers }, set: { v in self.edit { $0.transfers = v } }))
         card.addDivider()
         add(to: card, rowStepper(L("并发校验数 --checkers", "Parallel checkers --checkers"),
@@ -269,14 +301,29 @@ final class SettingsVC: NSViewController, Refreshable {
     private func bandwidthCard() -> NSView {
         let card = CardBox(title: L("带宽与每日上限", "Bandwidth & daily cap"), systemImage: "speedometer")
         add(to: card, rowDoubleField(L("每秒请求上限 --tpslimit", "Requests/sec --tpslimit"),
-            L("每秒最多发多少个 API 请求。Google Drive 约 10 较稳。0 = 不限制（靠内置退避）。",
-              "Max API requests per second. ~10 is stable for Google Drive. 0 = unlimited (relies on the built-in pacer)."),
+            L("所有任务加起来每秒最多发多少个 API 请求。10 = rclone 对 Google Drive 的默认节奏（每个连接约 10 次/秒），不另加限制；调低会让请求更慢更稳。0 = 不另加限制。CloudFerry 下次启动时生效。",
+              "Max API requests per second, across all tasks. 10 = rclone's usual Google Drive pacing (about 10 per second per connection), no extra limit; lower it to slow requests down. 0 = no extra limit. Takes effect the next time CloudFerry starts."),
             get: { self.s().tpsLimit }, set: { v in self.edit { $0.tpsLimit = v } }))
         card.addDivider()
         add(to: card, rowTextField(L("限速 --bwlimit", "Bandwidth limit --bwlimit"),
-            L("单位是 MiB/s（注意 1Gbps ≈ 125MiB/s，别写成 1000）。支持时间表实现夜间不限速、白天限速，如 08:00,20M 23:00,off。留空 = 不限速。",
-              "Unit is MiB/s (1Gbps ≈ 125MiB/s — don't write 1000). Supports schedules like 08:00,20M 23:00,off for daytime limits. Blank = unlimited."),
-            placeholder: L("如 20M 或 08:00,20M 23:00,off", "e.g. 20M or 08:00,20M 23:00,off"), width: 260, get: { self.s().bwLimit }, set: { v in self.edit { $0.bwLimit = v } }))
+            L("立即对正在进行的传输生效。M = MiB/s（1Gbps ≈ 119M，别写成 1000）。支持时间表：白天限速、夜间全速，如 08:00,20M 23:00,off。留空 = 不限速。传输页「速度」菜单里的临时上限会和它取较小值。",
+              "Applies right away, including to the transfer in progress. M = MiB/s (1Gbps ≈ 119M — don't write 1000). Timetables work too: 08:00,20M 23:00,off limits daytime only. Blank = unlimited. The Speed menu on Transfers can cap it further."),
+            placeholder: L("如 20M 或 08:00,20M 23:00,off", "e.g. 20M or 08:00,20M 23:00,off"), width: 260, get: { self.s().bwLimit }, set: { [weak self] v in
+                guard let self else { return }
+                let t = v.trimmingCharacters(in: .whitespacesAndNewlines)
+                if BandwidthSchedule.parse(t) == nil {
+                    self.bwError.stringValue = L("看不懂「\(t)」。写一个速度（如 20M），或时间表（如 08:00,20M 23:00,off）。没有保存。",
+                                                 "Couldn't read “\(t)”. Use a rate (e.g. 20M) or a timetable (e.g. 08:00,20M 23:00,off). Not saved.")
+                    self.bwError.isHidden = false
+                    NSSound.beep()
+                    return
+                }
+                self.bwError.isHidden = true
+                self.edit { $0.bwLimit = t }
+                self.engine.applyBandwidthIfNeeded(force: true)
+            }))
+        bwError.isHidden = true
+        add(to: card, bwError)
         card.addDivider()
         add(to: card, rowTextField(L("本次最多传输 --max-transfer", "Max this run --max-transfer"),
             L("本任务累计传输达到此量就停。配合每日上限用，如 740G（贴近 750GB/天）。留空 = 不限。",
@@ -295,10 +342,10 @@ final class SettingsVC: NSViewController, Refreshable {
 
     private func reliabilityCard() -> NSView {
         let card = CardBox(title: L("可靠性（整夜挂机）", "Reliability (overnight)"), systemImage: "moon.zzz")
-        add(to: card, rowStepper(L("整体重试 --retries", "Overall retries --retries"),
-            L("整个任务失败后重试的次数。整夜无人值守建议 10–20，网络抖动能自动恢复。",
-              "Times to retry the whole task after a failure. 10–20 for unattended overnight runs so network blips recover."),
-            min: 0, max: 50, get: { self.s().retries }, set: { v in self.edit { $0.retries = v } }))
+        add(to: card, rowStepper(L("自动重试次数", "Automatic retries"),
+            L("任务遇到临时错误后，CloudFerry 自己重试几次（2、10、30 分钟后，之后每 30 分钟）。整夜挂机建议 5–10。0 = 不自动重试。",
+              "How many times CloudFerry retries a task after a temporary error (after 2, 10, 30 minutes, then every 30 minutes). 5–10 for overnight runs. 0 = no automatic retries."),
+            min: 0, max: 20, get: { min(self.s().retries, 20) }, set: { v in self.edit { $0.retries = v } }))
         card.addDivider()
         add(to: card, rowStepper(L("低层重试 --low-level-retries", "Low-level retries --low-level-retries"),
             L("单个文件遇到网络小错误的重试次数。建议 20–30。", "Retries for small per-file network errors. 20–30 recommended."),
@@ -330,9 +377,9 @@ final class SettingsVC: NSViewController, Refreshable {
           L("文件改名或移动位置时不重复上传，直接在云端改。会占用一些内存。",
             "When files are renamed/moved, rename them in the cloud instead of re-uploading. Uses some memory."),
           { self.s().trackRenames }, { v in self.edit { $0.trackRenames = v } })
-        t(L("源只读保护 --immutable", "Source read-only --immutable"),
-          L("把储存卡当成只读，若传输中发现源被改动会报错停止，保护原始素材。",
-            "Treat the card as read-only; stop with an error if the source changes mid-transfer, protecting originals."),
+        t(L("不替换网盘里已有的文件 --immutable", "Never replace cloud files --immutable"),
+          L("网盘里已有的文件绝不会被替换：遇到同名但内容不同的文件时报错，而不是覆盖它。（储存卡本身永远只读，CloudFerry 从不改动卡里的文件。）",
+            "Files already in the cloud are never replaced: if a same-named file differs, report an error instead of overwriting it. (Cards are always read-only — CloudFerry never changes files on them.)"),
           { self.s().immutable }, { v in self.edit { $0.immutable = v } })
         t(L("仅按大小比对 --size-only", "Size-only compare --size-only"),
           L("只用文件大小判断是否已备份（最快），但不校验内容。追求速度可开。",
@@ -409,7 +456,7 @@ final class SettingsVC: NSViewController, Refreshable {
         let frac = total > 0 ? Double(est) / Double(total) : 0
         let over = frac > 0.30
         ramBar.progress = Swift.min(frac, 1)
-        ramLabel.stringValue = L("约 ", "~") + Format.bytes(est) + L(" / 共 ", " / ") + Format.bytes(total) + "（\(Int(frac * 100))%）"
+        ramLabel.stringValue = L("约 ", "~") + Format.memory(est) + L(" / 共 ", " / ") + Format.memory(total) + "（\(Int(frac * 100))%）"
         ramNote.stringValue = over
             ? L("⚠️ 占用偏高（>30%）。并发数 × (分片 + 缓冲) 会成倍吃内存，建议调小分片或并发。",
                 "⚠️ High (>30%). transfers × (chunk + buffer) multiplies memory — reduce chunk size or transfers.")
@@ -421,4 +468,173 @@ final class SettingsVC: NSViewController, Refreshable {
     private func updatePreview() {
         previewLabel.stringValue = engine.previewCommand(engine.settings)
     }
+}
+
+
+// MARK: - Card backups (shoot naming template, insert behaviour, eject, remembered names)
+
+extension SettingsVC {
+    fileprivate func cardBackupsCard() -> NSView {
+        let card = CardBox(title: L("储存卡备份", "Card backups"), systemImage: "sdcard")
+
+        add(to: card, rowToggle(L("插入储存卡时询问这次拍摄的名称", "Ask for shoot name when a card is inserted"),
+            L("插入相机储存卡时弹出「备份储存卡」窗口：拍摄日期、项目、子场次和机位，按回车开始。关闭后仍会在「传输队列」顶部提示。",
+              "When a camera card is inserted, open the import sheet for the shoot date, project, sub-shoot and camera — press Return to start. When off, the Transfers screen still shows a prompt."),
+            get: { IngestPrefs.askOnInsert }, set: { IngestPrefs.askOnInsert = $0 }))
+        card.addDivider()
+
+        // Folder layout: preset popup + editable pattern + token buttons + live preview
+        let preview = makeLabel("", size: 12, color: .labelColor, mono: true)
+        preview.lineBreakMode = .byTruncatingHead
+        preview.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let preview2 = makeLabel("", size: 11.5, color: .secondaryLabelColor, mono: true)
+        preview2.lineBreakMode = .byTruncatingHead
+        preview2.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let warn = makeLabel("", size: 11.5, color: Theme.warning)
+        let field = NSTextField(string: IngestPrefs.pattern)
+        field.font = Theme.mono(12.5)
+        field.placeholderString = NamingTemplate.defaultPattern
+        field.translatesAutoresizingMaskIntoConstraints = false
+        field.widthAnchor.constraint(equalToConstant: 330).isActive = true
+        field.cell?.sendsActionOnEndEditing = true
+        let popup = NSPopUpButton()
+        popup.translatesAutoresizingMaskIntoConstraints = false
+        popup.widthAnchor.constraint(equalToConstant: 330).isActive = true
+        let datePopup = NSPopUpButton()
+        let sampleDate = QueueEngine.dayDate("2026-11-25") ?? Date()
+        for ds in DateStyle.allCases { datePopup.addItem(withTitle: ds.string(sampleDate)) }
+        datePopup.selectItem(at: DateStyle.allCases.firstIndex(of: IngestPrefs.dateStyle) ?? 1)
+        datePopup.translatesAutoresizingMaskIntoConstraints = false
+        datePopup.widthAnchor.constraint(equalToConstant: 140).isActive = true
+        datePopup.font = Typo.number(13)
+
+        func syncPopup() {
+            popup.removeAllItems()
+            for p in NamingTemplate.presets { popup.addItem(withTitle: p.title) }
+            popup.addItem(withTitle: L("自定义", "Custom"))
+            let pat = IngestPrefs.pattern
+            popup.selectItem(at: NamingTemplate.presets.firstIndex { $0.pattern == pat } ?? NamingTemplate.presets.count)
+        }
+        func updatePreview(_ pattern: String) {
+            let tpl = NamingTemplate(pattern: pattern.isEmpty ? NamingTemplate.defaultPattern : pattern, dateStyle: IngestPrefs.dateStyle)
+            let root = engine.defaultDestPath.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+            func line(_ n: ShootNaming) -> String {
+                let r = tpl.render(n)
+                return QueueEngine.join(root, r.isEmpty ? NamingTemplate(pattern: NamingTemplate.classicPattern, dateStyle: .dash).render(n) : r) + "/"
+            }
+            preview.stringValue = line(ShootNaming(date: sampleDate, project: "Brand Film", shoot: "Interview", camera: "Cam A", card: "A002"))
+                + "PRIVATE/M4ROOT/CLIP/C0001.MP4"
+            preview2.stringValue = L("没有子场次：", "No sub-shoot: ") + line(ShootNaming(date: sampleDate, project: "Brand Film", shoot: "", camera: "Cam B", card: "A003"))
+            let unknown = tpl.unknownTokens
+            warn.stringValue = unknown.isEmpty ? "" : L("不认识的标记：", "Unknown token: ") + unknown.map { "{\($0)}" }.joined(separator: " ")
+                + L("（会原样出现在文件夹名里）", " (kept literally in the folder name)")
+            warn.isHidden = unknown.isEmpty
+        }
+        func commit(_ pattern: String) {
+            let p = pattern.trimmingCharacters(in: .whitespaces)
+            IngestPrefs.pattern = p.isEmpty ? NamingTemplate.defaultPattern : p
+            if p.isEmpty { field.stringValue = IngestPrefs.pattern }
+            syncPopup()
+            updatePreview(IngestPrefs.pattern)
+        }
+        popup.onAction {
+            let i = popup.indexOfSelectedItem
+            guard i < NamingTemplate.presets.count else { field.window?.makeFirstResponder(field); return }
+            let p = NamingTemplate.presets[i]
+            field.stringValue = p.pattern
+            if let ds = p.dateStyle {
+                IngestPrefs.dateStyle = ds
+                datePopup.selectItem(at: DateStyle.allCases.firstIndex(of: ds) ?? 1)
+            }
+            commit(p.pattern)
+        }
+        field.onAction { commit(field.stringValue) }
+        let obs = NotificationCenter.default.addObserver(forName: NSControl.textDidChangeNotification, object: field, queue: .main) { _ in
+            MainActor.assumeIsolated { updatePreview(field.stringValue) }
+        }
+        objc_setAssociatedObject(field, &cardSettingsObserverKey, ObserverBox(obs), .OBJC_ASSOCIATION_RETAIN)
+        datePopup.onAction {
+            IngestPrefs.dateStyle = DateStyle.allCases[max(0, datePopup.indexOfSelectedItem)]
+            updatePreview(field.stringValue)
+        }
+
+        // Token buttons insert at the cursor
+        var tokenButtons: [NSView] = []
+        for (tok, title) in [("{date}", L("日期", "date")), ("{project}", L("项目", "project")), ("{shoot}", L("子场次", "shoot")),
+                             ("{camera}", L("机位", "camera")), ("{card}", L("卡名", "card")), ("[ ]", L("可选", "optional")), ("/", L("子文件夹", "subfolder"))] {
+            let b = CFButton(tok == "[ ]" || tok == "/" ? tok + " " + title : tok, style: .secondary, size: .small) {
+                let insert = tok == "[ ]" ? "[]" : tok
+                if let ed = field.currentEditor() as? NSTextView {
+                    ed.insertText(insert, replacementRange: ed.selectedRange())
+                } else {
+                    field.stringValue += insert
+                }
+                commit(field.stringValue)
+            }
+            b.toolTip = title
+            tokenButtons.append(b)
+        }
+        syncPopup()
+        updatePreview(IngestPrefs.pattern)
+
+        add(to: card, captionedRow(title: L("文件夹结构", "Folder layout"),
+            caption: L("[ ] 里的部分没填时整段省略，/ 表示子文件夹。卡里的 PRIVATE/M4ROOT/CLIP 结构原样放在机位文件夹下。",
+                       "Anything in [ ] disappears when it's empty; / makes a subfolder. The card's PRIVATE/M4ROOT/CLIP structure is kept under the camera folder."),
+            control: vstack([popup, field], spacing: 6, alignment: .trailing)))
+        let chips = hstack(tokenButtons, spacing: 6)
+        let previewWell = themedBox(fill: Theme.controlFill, radius: Theme.Radius.small, border: 0)
+        let pv = vstack([hstack([osdLabel(L("预览", "PREVIEW"), color: Theme.accent), flexibleSpacer()], spacing: 6), preview, preview2, warn], spacing: 4)
+        pv.translatesAutoresizingMaskIntoConstraints = false
+        previewWell.addSubview(pv)
+        NSLayoutConstraint.activate([
+            pv.topAnchor.constraint(equalTo: previewWell.topAnchor, constant: 10),
+            pv.bottomAnchor.constraint(equalTo: previewWell.bottomAnchor, constant: -10),
+            pv.leadingAnchor.constraint(equalTo: previewWell.leadingAnchor, constant: 12),
+            pv.trailingAnchor.constraint(equalTo: previewWell.trailingAnchor, constant: -12),
+            preview.widthAnchor.constraint(lessThanOrEqualTo: pv.widthAnchor),
+            preview2.widthAnchor.constraint(lessThanOrEqualTo: pv.widthAnchor),
+        ])
+        add(to: card, chips)
+        add(to: card, previewWell)
+        card.addDivider()
+        add(to: card, captionedRow(title: L("日期格式", "Date format"),
+            caption: L("文件夹名里日期的写法。", "How the date is written in folder names."), control: datePopup))
+        card.addDivider()
+        add(to: card, rowToggle(L("校验通过后自动推出储存卡", "Eject automatically once verified"),
+            L("整张卡备份并校验通过后自动推出，可以直接拔卡。只备份了一部分的卡不会自动推出。",
+              "After a whole-card backup passes its check, eject the card so you can pull it right away. Partly backed-up cards are never ejected automatically."),
+            get: { IngestPrefs.autoEject }, set: { IngestPrefs.autoEject = $0 }))
+
+        // Drives that are never offered + remembered names
+        let never = IngestPrefs.neverOffer
+        let neverText = never.isEmpty ? L("没有", "None") : never.values.sorted().joined(separator: ", ")
+        let resetNever = CFButton(L("重置", "Reset"), style: .secondary, size: .small) { [weak self] in
+            IngestPrefs.neverOffer = [:]
+            self?.engine.addLog(.info, L("已恢复对所有设备的备份提示", "Will offer backups for every drive again"))
+            self?.rebuild()
+        }
+        resetNever.isEnabled = !never.isEmpty
+        card.addDivider()
+        add(to: card, captionedRow(title: L("不再提示的设备", "Drives never offered"),
+            caption: never.isEmpty ? L("在设备右键菜单里选「以后不再提示」。", "Choose “Never offer for this drive” from a drive's right-click menu.") : neverText,
+            control: resetNever))
+        card.addDivider()
+        let forget = CFButton(L("清除", "Forget"), style: .secondary, size: .small) { [weak self] in
+            IngestPrefs.forgetAll()
+            self?.engine.addLog(.info, L("已清除记住的项目、机位和储存卡命名", "Forgot remembered projects, cameras and card names"))
+            self?.rebuild()
+        }
+        add(to: card, captionedRow(title: L("记住的名称", "Remembered names"),
+            caption: L("最近用过的项目、子场次、机位，以及每张卡、每台相机上次的命名（重新插入同一张卡会自动填好）。共 \(IngestPrefs.cardMemory.count) 张卡、\(IngestPrefs.cameraNames.count) 个机位。",
+                       "Recent projects, sub-shoots and cameras, plus each card's and camera body's last naming (re-inserting a card fills it in). \(IngestPrefs.cardMemory.count) cards, \(IngestPrefs.cameraNames.count) cameras."),
+            control: forget))
+        return card
+    }
+}
+
+private var cardSettingsObserverKey: UInt8 = 0
+private final class ObserverBox: NSObject {
+    let token: NSObjectProtocol
+    init(_ t: NSObjectProtocol) { token = t }
+    deinit { NotificationCenter.default.removeObserver(token) }
 }

@@ -66,8 +66,8 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
   <key>CFBundleExecutable</key><string>CloudFerry</string>
   <key>CFBundleIconFile</key><string>CloudFerry</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleVersion</key><string>15</string>
-  <key>CFBundleShortVersionString</key><string>1.3.2</string>
+  <key>CFBundleVersion</key><string>16</string>
+  <key>CFBundleShortVersionString</key><string>1.4.0</string>
   <key>CFBundleDocumentTypes</key>
   <array>
     <dict>
@@ -89,6 +89,8 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
   <key>NSHumanReadableCopyright</key><string>CloudFerry · MIT License · a front-end for rclone (MIT).</string>
   <key>NSAppTransportSecurity</key>
   <dict><key>NSAllowsLocalNetworking</key><true/></dict>
+  <key>NSRemovableVolumesUsageDescription</key><string>CloudFerry reads your memory cards and drives to back them up to the cloud. It never changes or deletes anything on them.</string>
+  <key>NSNetworkVolumesUsageDescription</key><string>CloudFerry reads files on network drives you choose to back up. It never changes or deletes anything on them.</string>
 </dict>
 </plist>
 PLIST

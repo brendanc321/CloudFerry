@@ -9,8 +9,8 @@ enum RcloneError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .notFound: return L("找不到 rclone 可执行文件。请安装 rclone（brew install rclone）或在设置中指定路径。",
-                                  "rclone executable not found. Install rclone (brew install rclone) or bundle it.")
+        case .notFound: return L("找不到 CloudFerry 自带的 rclone，App 可能没有完整安装。请从 GitHub 重新下载 CloudFerry 的 DMG，把 App 拖进「应用程序」替换旧的。",
+                                  "CloudFerry's built-in rclone is missing, so the app may be incomplete. Download the CloudFerry DMG again from GitHub and drag the app into Applications to replace this copy.")
         case .daemonFailed(let m): return L("rclone 后台服务启动失败：", "rclone engine failed to start: ") + m
         case .server(let m): return m
         case .badResponse: return L("rclone 返回了无法解析的数据。", "rclone returned unparseable data.")
@@ -121,6 +121,8 @@ final class RcloneDaemon {
     private var process: Process?
     private(set) var client: RCClient?
     let logURL: URL
+    /// Process-wide flags that rclone only reads at start-up (e.g. --tpslimit); set before start().
+    var extraArgs: [String] = []
 
     init(rclonePath: String, configPath: String) {
         self.rclonePath = rclonePath
@@ -172,10 +174,14 @@ final class RcloneDaemon {
     }
 
     /// 清理上次崩溃/强退后遗留的 CloudFerry 后台进程（否则它可能还在传，和新任务重复上传）
-    static func killOrphans() -> Int {
+    /// Also stops abandoned Google sign-ins (`rclone config create`) that would keep port 53682 busy.
+    /// Only orphans (parent gone, ppid == 1) whose arguments contain our `--config <configPath>`: a test copy of the
+    /// app never touches the real app's processes, and nothing we didn't start is ever signalled.
+    @discardableResult
+    static func killOrphans(configPath: String?) -> Int {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/bin/ps")
-        p.arguments = ["-axo", "pid=,ppid=,command="]
+        p.arguments = ["-axww", "-o", "pid=,ppid=,command="]
         let pipe = Pipe(); p.standardOutput = pipe; p.standardError = Pipe()
         guard (try? p.run()) != nil else { return 0 }
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
@@ -185,13 +191,28 @@ final class RcloneDaemon {
         for line in (String(data: data, encoding: .utf8) ?? "").split(separator: "\n") {
             let parts = line.trimmingCharacters(in: .whitespaces).split(separator: " ", maxSplits: 2, omittingEmptySubsequences: true)
             guard parts.count == 3, let pid = Int32(parts[0]), let ppid = Int32(parts[1]) else { continue }
-            let cmd = parts[2]
-            // 只认我们自己启动的 rcd：带 --rc-user cloudferry，且父进程已不存在（被 launchd 收养）
-            guard cmd.contains(" rcd "), cmd.contains("--rc-user cloudferry"), ppid == 1, pid != me else { continue }
+            let cmd = String(parts[2])
+            guard isOurOrphan(command: cmd, ppid: ppid, configPath: configPath), pid != me else { continue }
             kill(pid, SIGTERM)
             killed += 1
         }
         return killed
+    }
+
+    /// Our leftover engine (`rcd … --rc-user cloudferry`) or sign-in (`config create … drive`), orphaned, same config.
+    static func isOurOrphan(command cmd: String, ppid: Int32, configPath: String?) -> Bool {
+        guard ppid == 1 else { return false }
+        if let c = configPath, !c.isEmpty {
+            // Exact argument match: "--config /a/rclone.conf" must not also match "/a/rclone.conf2"
+            let arg = "--config " + c
+            if !(cmd.contains(arg + " ") || cmd.hasSuffix(arg)) { return false }
+        } else if isTestDataDir {
+            // Test runs (CLOUDFERRY_DATA_DIR) only ever clean up after themselves: never without our own config path
+            return false
+        }
+        let engine = cmd.contains(" rcd ") && cmd.contains("--rc-user cloudferry")
+        let signIn = cmd.contains(" config create ") && cmd.contains(" drive ") && configPath != nil
+        return engine || signIn
     }
 
     private func launch(on port: Int) throws {
@@ -213,7 +234,7 @@ final class RcloneDaemon {
             "--config", configPath,
             "--transfers", "8",     // 默认值，具体任务用 _config 覆盖
             "--log-level", "INFO",  // 详细日志（可在「运行日志」里切换 DEBUG）
-        ]
+        ] + extraArgs
         p.standardOutput = logHandle
         p.standardError = logHandle
         try p.run()
@@ -262,6 +283,22 @@ enum SingleInstance {
         }
     }
 }
+
+/// App preferences. Normally the standard defaults domain; when a test data directory is set
+/// (CLOUDFERRY_DATA_DIR) a separate suite keyed by that directory, so test runs never change
+/// the real app's settings (language, theme, onboarding state, naming templates, window frame...).
+let Prefs: UserDefaults = {
+    if let o = ProcessInfo.processInfo.environment["CLOUDFERRY_DATA_DIR"], !o.isEmpty {
+        // Stable FNV-1a hash of the path (String.hashValue is randomised per launch).
+        var h: UInt64 = 0xcbf29ce484222325
+        for b in o.utf8 { h = (h ^ UInt64(b)) &* 0x100000001b3 }
+        let key = String(h, radix: 36)
+        return UserDefaults(suiteName: "com.cloudferry.app.test.\(key)") ?? .standard
+    }
+    return .standard
+}()
+/// True while running with a test data directory (self-tests, snapshots, stress tests).
+let isTestDataDir: Bool = !(ProcessInfo.processInfo.environment["CLOUDFERRY_DATA_DIR"] ?? "").isEmpty
 
 enum AppPaths {
     static var supportDir: URL {

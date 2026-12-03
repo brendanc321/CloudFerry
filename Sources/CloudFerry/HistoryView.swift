@@ -68,9 +68,9 @@ final class HistoryVC: NSViewController, Refreshable, NSTableViewDataSource, NST
         col("size", L("大小", "Size"), 78)
         col("files", L("文件", "Files"), 52)
         col("speed", L("用时 · 平均速度", "Time · avg speed"), 160)
-        col("status", L("状态", "Status"), 90)
+        col("status", L("状态", "Status"), 128)
         table.tableColumn(withIdentifier: .init("time"))?.minWidth = 92
-        table.tableColumn(withIdentifier: .init("status"))?.minWidth = 84
+        table.tableColumn(withIdentifier: .init("status"))?.minWidth = 104
         table.sortDescriptors = [NSSortDescriptor(key: "time", ascending: false)]
         for id in ["size", "files"] { table.tableColumn(withIdentifier: .init(id))?.headerCell.alignment = .right }
         applyCleanHeader(table)
@@ -84,25 +84,35 @@ final class HistoryVC: NSViewController, Refreshable, NSTableViewDataSource, NST
         tip.font = Typo.caption
 
         let tableCard = CardBox(title: nil)
+        // No Liquid Glass behind the table: under the glass theme the glass background kept this card at its smallest
+        // height (the table showed as a thin strip). The card keeps the theme's plain card colour instead.
+        tableCard.glassCapable = false
         tableCard.addRow(scroll)
+        scroll.topAnchor.constraint(equalTo: tableCard.stack.topAnchor).isActive = true
+        scroll.bottomAnchor.constraint(equalTo: tableCard.stack.bottomAnchor).isActive = true
 
-        let stack = NSStackView(views: [header, tableCard, tip])
-        stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 14
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(stack)
+        // Pinned explicitly (not a stack view): the table takes all the height the header and the tip don't need.
+        // In a stack the free space could go to the gaps instead (it did under the glass theme: a strip of a table).
+        for v in [header, tableCard, tip] as [NSView] { v.translatesAutoresizingMaskIntoConstraints = false; view.addSubview(v) }
         NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: view.topAnchor, constant: Theme.Page.top),
-            stack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: Theme.Page.side),
-            stack.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -Theme.Page.side),
-            stack.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -20),
+            header.topAnchor.constraint(equalTo: view.topAnchor, constant: Theme.Page.top),
+            tableCard.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 14),
+            tip.topAnchor.constraint(equalTo: tableCard.bottomAnchor, constant: 14),
+            tip.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -20),
         ])
-        for v in [header, tableCard, tip] { v.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true }
+        for v in [header, tableCard, tip] as [NSView] {
+            v.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: Theme.Page.side).isActive = true
+            v.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -Theme.Page.side).isActive = true
+        }
+        header.setHuggingPriority(.defaultHigh, for: .vertical)
+        tip.setContentHuggingPriority(.defaultHigh, for: .vertical)
         tableCard.setContentHuggingPriority(.defaultLow, for: .vertical)
         scroll.setContentHuggingPriority(.defaultLow, for: .vertical)
 
         engine.uiChange.sink { [weak self] in
             guard let self, self.view.window != nil else { return }
-            let sig = "\(self.engine.history.count)|\(self.engine.history.first?.id.uuidString ?? "")|\(self.engine.history.filter { $0.verified }.count)|\(self.engine.verifyingJobs.count)"
+            // Any status / verification change of any record (not just the newest one) refreshes the table
+            let sig = String(self.engine.historySignature())
             if sig != self.lastSig { self.lastSig = sig; self.reload() }
         }.store(in: &cancellables)
         reload()
@@ -115,7 +125,24 @@ final class HistoryVC: NSViewController, Refreshable, NSTableViewDataSource, NST
         super.viewDidLayout()
         // 列宽随窗口宽度自适应，避免右边几列被挤出可视区
         let w = table.enclosingScrollView?.contentView.bounds.width ?? 0
-        if w > 0, abs(w - fittedWidth) > 1 { fittedWidth = w; table.sizeToFit() }
+        if w > 0, abs(w - fittedWidth) > 1 { fittedWidth = w; fitColumns(to: w) }
+    }
+
+    /// Name / Location / Time share whatever the fixed columns leave, so Status (the "safe to format" answer)
+    /// stays on screen. (sizeToFit only ever widened the last column, so on narrower windows Status fell off.)
+    private func fitColumns(to width: CGFloat) {
+        let flexPref: [String: CGFloat] = ["name": 150, "dest": 180, "speed": 150]
+        let flexMin: [String: CGFloat] = ["name": 80, "dest": 60, "speed": 120]
+        let cols = table.tableColumns.filter { !$0.isHidden }
+        let fixedW = cols.filter { flexPref[$0.identifier.rawValue] == nil }.reduce(CGFloat(0)) { $0 + $1.width }
+        let flex = cols.filter { flexPref[$0.identifier.rawValue] != nil }
+        let prefSum = flex.reduce(CGFloat(0)) { $0 + (flexPref[$1.identifier.rawValue] ?? 0) }
+        guard prefSum > 0 else { table.sizeToFit(); return }
+        let avail = width - fixedW - table.intercellSpacing.width * CGFloat(cols.count)
+        for c in flex {
+            let id = c.identifier.rawValue
+            c.width = max(flexMin[id] ?? 50, floor((flexPref[id] ?? 0) * avail / prefSum))
+        }
     }
 
     @objc private func searchChanged() { reload() }
@@ -127,12 +154,13 @@ final class HistoryVC: NSViewController, Refreshable, NSTableViewDataSource, NST
         case 1: list = list.filter { $0.direction == .upload }
         case 2: list = list.filter { $0.direction == .download }
         case 3: list = list.filter { $0.status == .failed || $0.status == .canceled }
-        case 4: list = list.filter { $0.direction == .upload && $0.status == .completed && !$0.verified }
+        case 4: list = list.filter { $0.direction == .upload && $0.status == .completed && !QueueEngine.latestVerifyPassed($0) }
         default: break
         }
         if !q.isEmpty {
             list = list.filter { j in
-                [j.sourceLabel, j.sourceFs, j.destFs, j.volumeName ?? ""].contains { $0.lowercased().contains(q) }
+                [j.sourceLabel, j.sourceFs, j.destFs, j.volumeName ?? "", j.shootDate ?? "", j.project ?? "", j.shoot ?? "", j.camera ?? ""]
+                    .contains { $0.lowercased().contains(q) }
             }
         }
         let sd = table.sortDescriptors.first
@@ -223,8 +251,14 @@ final class HistoryVC: NSViewController, Refreshable, NSTableViewDataSource, NST
         default:
             switch j.status {
             case .completed:
-                if engine.verifyingJobs.contains(j.id) { tf.stringValue = L("校验中…", "Verifying…"); tf.textColor = .secondaryLabelColor }
-                else if j.verified { tf.stringValue = "✓ " + L("已校验", "Verified"); tf.textColor = .systemGreen }
+                if engine.verifyingJobs.contains(j.id) {
+                    tf.stringValue = engine.isVerifyRunning(j.id) ? L("校验中…", "Verifying…") : L("等待校验", "Waiting to verify"); tf.textColor = .secondaryLabelColor
+                }
+                else if j.verifyState == .needsCard { tf.stringValue = L("插卡后校验", "Insert card to verify"); tf.textColor = .secondaryLabelColor }
+                else if j.verifyState == .failed { tf.stringValue = "✕ " + L("校验未通过", "Verify failed"); tf.textColor = .systemRed }
+                else if j.safeToFormat { tf.stringValue = "✓ " + L("可放心格式化", "Safe to format"); tf.textColor = .systemGreen }
+                else if j.latestCheckPassed { tf.stringValue = "✓ " + L("已校验", "Verified"); tf.textColor = .systemGreen }
+                else if j.verifyState == .error { tf.stringValue = "? " + L("未能校验", "Couldn't verify"); tf.textColor = .systemOrange }
                 else if j.verifyNote != nil { tf.stringValue = "! " + L("校验有差异", "Mismatch"); tf.textColor = .systemOrange }
                 else { tf.stringValue = "✓ " + j.direction.doneVerb; tf.textColor = .secondaryLabelColor }
                 tf.font = .systemFont(ofSize: 12, weight: .semibold)
@@ -235,7 +269,13 @@ final class HistoryVC: NSViewController, Refreshable, NSTableViewDataSource, NST
         }
         cell.toolTip = [j.direction.label + " · " + Self.timeFmt.string(from: j.finishedAt ?? j.createdAt),
                         j.sourceFs + "  →  " + j.destFs,
-                        j.verified && j.direction == .upload ? L("已校验，可放心格式化储存卡", "Verified — safe to format the card") : nil,
+                        j.shootLine.isEmpty ? nil : j.shootLine,
+                        j.safeToFormat ? L("整张卡已校验，可放心格式化储存卡", "Whole card verified — safe to format the card")
+                            : (j.latestCheckPassed
+                               ? (j.direction == .upload && j.isCardJob && !j.isWholeCardBackup
+                                  ? L("已校验，但只备份了卡里的一部分", "Verified — only part of the card was backed up") : L("已校验", "Verified"))
+                               : nil),
+                        j.verifiedAt.map { L("最近一次校验：", "Last check: ") + Self.timeFmt.string(from: $0) + " · " + (j.verifyMode == "full" ? L("完整哈希", "full hash") : L("快速核对", "quick check")) },
                         j.error ?? j.verifyNote].compactMap { $0 }.joined(separator: "\n")
         return cell
     }
@@ -254,8 +294,15 @@ final class HistoryVC: NSViewController, Refreshable, NSTableViewDataSource, NST
 
     private func open(_ j: TransferJob) {
         if j.destIsLocal { JobRowView.reveal(j.destFs) }
-        else if engine.isDriveFs(j.destFs) { engine.openInDriveWeb(fs: j.destFs) }
+        else if engine.remoteName(of: j.destFs) != nil { showInCloudFerry(j) }
         else if j.sourceIsLocal { JobRowView.reveal(j.sourceFs) }
+    }
+
+    /// Open the destination folder in Browse (Browse observes cfRevealInBrowse).
+    private func showInCloudFerry(_ j: TransferJob) {
+        (view.window?.contentViewController as? RootSplitVC)?.selectSection(.browse)
+        let fs = j.destFs
+        DispatchQueue.main.async { [weak engine] in engine?.postRevealInBrowse(fs: fs) }
     }
 
     private func confirmClear() {
@@ -273,14 +320,17 @@ final class HistoryVC: NSViewController, Refreshable, NSTableViewDataSource, NST
         panel.allowedContentTypes = [.commaSeparatedText]
         guard panel.runModal() == .OK, let url = panel.url else { return }
         func q(_ s: String) -> String { "\"" + s.replacingOccurrences(of: "\"", with: "\"\"") + "\"" }
-        var lines = ["finished,name,card,direction,source,destination,bytes,files,seconds,avg_MBps,status,verified,note"]
+        var lines = ["finished,name,card,shoot_date,project,shoot,camera,whole_card,direction,source,destination,bytes,files,seconds,avg_MBps,status,verified,note,verify_mode,verified_at,safe_to_format"]
         for j in engine.history {
             let fields: [String] = [
                 Self.timeFmt.string(from: j.finishedAt ?? j.createdAt), q(j.sourceLabel), q(j.volumeName ?? ""),
+                j.shootDate ?? "", q(j.project ?? ""), q(j.shoot ?? ""), q(j.camera ?? ""),
+                j.direction == .upload && j.volumeUUID != nil ? (j.isWholeCardBackup ? "yes" : "no") : "",
                 j.direction.rawValue, q(j.sourceFs), q(j.destFs), "\(j.doneBytes)", "\(j.transfersDone)",
                 j.activeSeconds.map { String(Int($0)) } ?? "",
                 j.averageSpeed.map { String(format: "%.1f", $0 / 1_000_000) } ?? "",
-                j.status.rawValue, j.verified ? "yes" : "no", q(j.error ?? j.verifyNote ?? ""),
+                j.status.rawValue, j.latestCheckPassed ? "yes" : "no", q(j.error ?? j.verifyNote ?? ""),
+                j.verifyMode ?? "", j.verifiedAt.map { Self.timeFmt.string(from: $0) } ?? "", j.safeToFormat ? "yes" : "no",
             ]
             lines.append(fields.joined(separator: ","))
         }
@@ -303,6 +353,9 @@ extension HistoryVC: NSMenuDelegate {
             it.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
             menu.addItem(it)
         }
+        if !first.destIsLocal, e.remoteName(of: first.destFs) != nil {
+            add(L("在 CloudFerry 中查看", "Show in CloudFerry"), "folder") { [weak self] in self?.showInCloudFerry(first) }
+        }
         if e.isDriveFs(first.destFs) { add(L("在 Google Drive 网页中打开", "Open in Google Drive"), "safari") { e.openInDriveWeb(fs: first.destFs) } }
         if first.destIsLocal { add(L("在访达中显示目的地", "Show destination in Finder"), "folder") { JobRowView.reveal(first.destFs) } }
         if first.sourceIsLocal { add(L("在访达中显示来源", "Show source in Finder"), "folder") { JobRowView.reveal(first.sourceFs) } }
@@ -311,8 +364,12 @@ extension HistoryVC: NSMenuDelegate {
             "arrow.triangle.2.circlepath") { for j in sel { e.rerun(j) } }
         let done = sel.filter { $0.status == .completed }
         if !done.isEmpty {
-            add(L("快速核对（文件清单 + 大小）", "Quick check (file list + sizes)"), "checklist") { for j in done { e.verify(j.id, full: false) } }
-            add(L("完整校验（逐个哈希，较慢）", "Full verify (hash every file, slower)"), "checkmark.shield") { for j in done { e.verify(j.id, full: true) } }
+            // Only offer checks that would do something (not already running / waiting for that task)
+            let quick = done.filter { e.verifyWouldQueue($0.id, full: false) }, full = done.filter { e.verifyWouldQueue($0.id, full: true) }
+            if !quick.isEmpty { add(L("快速核对（文件清单 + 大小）", "Quick check (file list + sizes)"), "checklist") { for j in quick { e.verify(j.id, full: false) } } }
+            if !full.isEmpty { add(L("完整校验（逐个哈希，较慢）", "Full verify (hash every file, slower)"), "checkmark.shield") { for j in full { e.verify(j.id, full: true) } } }
+            let checking = done.filter { e.verifyingJobs.contains($0.id) || $0.verifyPending == true }
+            if !checking.isEmpty { add(L("取消校验", "Cancel check"), "xmark.circle") { for j in checking { e.cancelVerify(j.id) } } }
         }
         add(L("拷贝目的地路径", "Copy destination path"), "doc.on.doc") {
             NSPasteboard.general.clearContents()

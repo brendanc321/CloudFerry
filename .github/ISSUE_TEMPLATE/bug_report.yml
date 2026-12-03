@@ -1,0 +1,98 @@
+name: Bug report
+description: Something in CloudFerry doesn't work as expected
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting! The quickest way to help: in CloudFerry open **Help / About → Copy diagnostics** and paste it below.
+
+        Diagnostics only go to your clipboard. Sign-in tokens, secrets, client IDs, emails and your Mac user name are removed,
+        but file and folder names from the log can still appear, so please look it over before posting: **this issue is public**.
+
+        **Never paste your `rclone.conf`, a sign-in token, or your client secret (`GOCSPX-…`) here.** We will never ask for them.
+
+        Setting up Google? Many sign-in errors are explained here: https://github.com/brendanc321/CloudFerry/blob/main/docs/setup-google.md#troubleshooting
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What did you do, and what went wrong? Copy any error text exactly (CloudFerry's **Details → Copy details** button on a task helps).
+      placeholder: "I clicked Connect & sign in, chose my account, and Google showed: Error 403: access_denied"
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+    validations:
+      required: false
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: If you can make it happen again, how?
+      placeholder: |
+        1. Plug in a card
+        2. In "Back up cards", click Choose… and pick one day
+        3. …
+    validations:
+      required: false
+  - type: dropdown
+    id: area
+    attributes:
+      label: Where in CloudFerry?
+      options:
+        - Connecting / signing in to Google
+        - Backing up a camera card (Back up cards window, folder names, Choose…)
+        - Backing up a folder or other drive
+        - Checking / "safe to format"
+        - Downloading
+        - Browsing Drive (including folder sizes and sharing)
+        - Speed, speed limit, speed test or settings
+        - Updates / Move to Applications
+        - Something else
+    validations:
+      required: true
+  - type: dropdown
+    id: key
+    attributes:
+      label: Which Google key does this connection use?
+      description: Shown on the Remotes page as "rclone shared key" or "Your own key".
+      options:
+        - rclone shared key (Quick start)
+        - My own Google key
+        - Not sure / not connected yet
+        - Not about Google Drive
+    validations:
+      required: false
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostics
+      description: In CloudFerry open Help / About → Copy diagnostics, then paste here. Please check it for anything you don't want public first.
+      render: text
+    validations:
+      required: false
+  - type: input
+    id: version
+    attributes:
+      label: CloudFerry version
+      description: Help / About shows it next to the name, for example v1.4.0. It's also in Diagnostics.
+    validations:
+      required: false
+  - type: input
+    id: macos
+    attributes:
+      label: macOS version
+      placeholder: "macOS 26.1, Apple silicon"
+    validations:
+      required: false
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Before posting
+      options:
+        - label: I checked that nothing private (tokens, secrets, my rclone.conf, file names I don't want public) is in this issue.
+          required: true

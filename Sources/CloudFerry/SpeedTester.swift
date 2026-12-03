@@ -243,8 +243,8 @@ enum Recommender {
         recs.append(Recommendation(title: L("并发文件数 --transfers", "Parallel files --transfers"), value: "\(transfers)", reason: transfersNote))
         if transfers > 12 {
             recs.append(Recommendation(title: L("⚠️ 关于高并发", "⚠️ About high concurrency"), value: ">12",
-                reason: L("并发超过 12 时，务必已自建 Google client_id，否则很容易触发 403 限速反而更慢。",
-                          "Above 12 you must use your own Google client_id, or you'll hit 403 rate limits and go slower.")))
+                reason: L("并发超过 12 时，务必换成你自己的 Google 通道，否则很容易触发 403 限速反而更慢。",
+                          "Above 12, use your own Google key, or you'll hit 403 rate limits and go slower.")))
         }
 
         // 2) checkers
@@ -268,11 +268,15 @@ enum Recommender {
             reason: L("Google Drive 约每秒 10 次请求；保持 10 可稳定避免 403（rclone 自带退避作二次保护）。",
                       "Google Drive allows ~10 requests/sec; keeping 10 avoids 403s (rclone's pacer is a backup).")))
 
-        // 5) bwlimit
-        s.bwLimit = ""
-        recs.append(Recommendation(title: L("限速 --bwlimit", "Bandwidth limit --bwlimit"), value: L("不限速", "Unlimited"),
-            reason: L("默认跑满带宽。若白天要留带宽，可在设置里填时间表，如 08:00,20M 23:00,off（单位是 MiB/s，1Gbps≈125MiB/s）。",
-                      "Full speed by default. To reserve daytime bandwidth, set a schedule like 08:00,20M 23:00,off (unit MiB/s; 1Gbps≈125MiB/s).")))
+        // 5) bwlimit — the user's own limit / timetable is kept as is (it's a choice, not a tuning value)
+        let keptBw = base.bwLimit.trimmingCharacters(in: .whitespaces)
+        s.bwLimit = base.bwLimit
+        recs.append(Recommendation(title: L("限速 --bwlimit", "Bandwidth limit --bwlimit"),
+            value: keptBw.isEmpty ? L("不限速", "Unlimited") : L("保留：", "Kept: ") + keptBw,
+            reason: keptBw.isEmpty
+                ? L("默认跑满带宽。若白天要留带宽，可在设置里填时间表，如 08:00,20M 23:00,off（M = MiB/s，1Gbps≈119M）。",
+                    "Full speed by default. To reserve daytime bandwidth, set a timetable like 08:00,20M 23:00,off (M = MiB/s; 1Gbps≈119M).")
+                : L("这是你自己设的限速，推荐不会改它。", "That's your own limit — recommendations never change it.")))
 
         // 6) 每日上限保护
         s.stopOnUploadLimit = true

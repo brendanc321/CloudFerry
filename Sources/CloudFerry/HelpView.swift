@@ -1,8 +1,12 @@
 import AppKit
+import Combine
 
 @MainActor
 final class HelpVC: NSViewController {
     let engine: QueueEngine
+    /// "Set Up Google Drive…" in Getting started: shown only while no Drive is connected (kept in sync)
+    private var setUpButton: CFButton?
+    private var cancellables = Set<AnyCancellable>()
     init(engine: QueueEngine) { self.engine = engine; super.init(nibName: nil, bundle: nil) }
     required init?(coder: NSCoder) { fatalError() }
 
@@ -17,11 +21,18 @@ final class HelpVC: NSViewController {
         logo.heightAnchor.constraint(equalToConstant: 56).isActive = true
         let name = makeLabel("CloudFerry"); name.font = Typo.pageTitle
         let ver = Pill("v" + AppInfo.version, tint: Theme.accent)
-        let tagline = makeLabel(L("为摄影师打造的 rclone 图形界面 · 储存卡直传网盘，不占本机空间",
-                                  "An rclone GUI for photographers · card → cloud, without using local space"), color: .secondaryLabelColor)
+        let tagline = makeLabel(L("Mac 上的高速 Google Drive 客户端 · 储存卡直接备份到网盘",
+                                  "The fast Google Drive client for Mac · back up cards straight to Drive"), color: .secondaryLabelColor, multiline: true)
         tagline.font = Typo.body
-        add(hstack([logo, vstack([hstack([name, ver], spacing: 10), tagline], spacing: 4), flexibleSpacer()], spacing: 16))
+        let titleCol = vstack([hstack([name, ver], spacing: 10), tagline], spacing: 4)
+        titleCol.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        add(hstack([logo, titleCol, flexibleSpacer()], spacing: 16))
+        content.setCustomSpacing(18, after: content.arrangedSubviews.last!)
+        add(supportRow())
         content.setCustomSpacing(28, after: content.arrangedSubviews.last!)
+
+        gettingStarted()
+        troubleshooting()
 
         card(L("为什么不占电脑空间、也不卡？", "Why it uses no space and stays smooth"), "bolt.heart", [
             L("拖入文件夹/储存卡时，只记录路径，不会拷贝到本机，也不逐个扫描——所以上万个文件秒进队列、不卡。",
@@ -35,9 +46,8 @@ final class HelpVC: NSViewController {
             (L("单个大文件（如 200–500GB 视频）无法「多线程」上传到 Google Drive。", "A single huge file (e.g. a 200–500GB video) can't be uploaded 'multi-threaded' to Google Drive."),
              L("Drive 后端不支持单文件多线程，加大「并发数」对单个大文件没用；靠调大「上传分片」和保持网络稳定。",
                "The Drive backend has no single-file multi-threading — raising 'transfers' does nothing for one big file; use a larger chunk size and a stable network.")),
-            (L("务必自建 Google client_id。", "Always create your own Google client_id."),
-             L("rclone 共享的默认 client_id 会被全球用户共用限速，且 Google 已通知将在 2026 年内停用。自建免费、更快更稳。",
-               "rclone's shared client_id is throttled across all users, and Google will retire it during 2026. Your own is free, faster, and more reliable.")),
+            (L("大量备份就用你自己的 Google 通道。", "For big backups, use your own Google key."),
+             SharedKeyCopy.note + L(" 自己的通道免费，约 5 分钟设好，只有你在用。", " Your own key is free, takes about 5 minutes and only you use it.")),
             (L("Google Drive 每账号每天约 750GB 上传上限。", "Google Drive caps uploads at ~750GB per account per day."),
              L("达到后该账号约 24 小时内无法再上传。本 App 已内置保护：到达即安全停止，队列会等次日自动续传。",
                "After that the account can't upload for ~24h. The app guards this: it stops safely and the queue resumes the next day.")),
@@ -65,8 +75,8 @@ final class HelpVC: NSViewController {
         card(L("不同储存卡不会互相覆盖", "Different cards never overwrite each other"), "sdcard", [
             L("相机照片都叫 IMG_0001、C0001 这类名字，很多卡的卷名也一样（EOS_DIGITAL、Untitled）。如果都备份到同一个文件夹，后一张卡会把前一张卡的同名照片覆盖掉。",
               "Camera files are all named like IMG_0001 / C0001 and many cards share a volume name (EOS_DIGITAL, Untitled). Backing them all into one folder would let a later card overwrite an earlier card's same-named photos."),
-            L("所以储存卡默认备份到「卡名_日期」文件夹，例如 EOS_DIGITAL_2026-11-22；同一天第二张同名卡会变成 EOS_DIGITAL_2026-11-22_2。同一张卡（按卡的唯一编号识别）当天再拖一次，只补传新拍的。",
-              "So cards go into a “CardName_date” folder by default, e.g. EOS_DIGITAL_2026-11-22; a second same-named card that day becomes EOS_DIGITAL_2026-11-22_2. Dropping the same card (recognized by its unique ID) again that day only uploads new shots."),
+            L("插卡后会问这次拍摄的日期、项目、子场次和机位，按「设置 → 储存卡备份」里的结构建文件夹，默认像 2026.11.25 Brand Film/Cam A，卡里的 PRIVATE/M4ROOT/CLIP 结构原样保留。另一张卡用同一个机位时放进 Cam A/Card 2；网盘里已有同名但不同的片段时也会这样分开。同一张卡（按卡的唯一编号识别）再备份会进原来的文件夹，只补传新拍的。想要旧的「卡名_日期」文件夹，可以在设置里选「经典」。",
+              "When you insert a card, CloudFerry asks for the shoot date, project, sub-shoot and camera, and builds folders from the layout in Settings → Card backups — by default like 2026.11.25 Brand Film/Cam A, keeping the card's PRIVATE/M4ROOT/CLIP structure. A second card for the same camera goes into Cam A/Card 2, and so does a card whose clips clash with different same-named files already in the cloud. The same card (recognized by its unique ID) reuses its folder and only uploads new shots. For the old “CardName_date” folders, pick Classic in Settings."),
             L("「历史记录」里会永久记录每张卡什么时候备份到了哪里、有没有校验；插卡时也会提示「上次备份于…」。",
               "History permanently records when each card was backed up, where, and whether it was verified; plugging in a card shows “Backed up … ago”."),
         ])
@@ -122,5 +132,118 @@ final class HelpVC: NSViewController {
             for v in col.arrangedSubviews { v.widthAnchor.constraint(equalTo: col.widthAnchor).isActive = true }
         }
         add(c)
+    }
+    // MARK: - Support: copy diagnostics, report a problem
+
+    private func supportRow() -> NSView {
+        let c = CardBox(title: nil)
+        let copy = CFButton(L("拷贝诊断信息", "Copy diagnostics"), style: .secondary, size: .small, symbol: "doc.on.clipboard")
+        copy.onAction { [weak self, weak copy] in
+            guard let self else { return }
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(self.engine.diagnosticsReport(), forType: .string)
+            copy?.setTitle(L("已拷贝", "Copied")); copy?.setSymbol("checkmark")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak copy] in
+                copy?.setTitle(L("拷贝诊断信息", "Copy diagnostics")); copy?.setSymbol("doc.on.clipboard")
+            }
+        }
+        let report = CFButton(L("报告问题", "Report a problem"), style: .primary, size: .small, symbol: "exclamationmark.bubble") {
+            NSWorkspace.shared.open(HelpLinks.issues)
+        }
+        let t = makeLabel(L("遇到问题？", "Something not working?")); t.font = .systemFont(ofSize: 13.5, weight: .semibold)
+        let d = captionLabel(L("先点「拷贝诊断信息」，再点「报告问题」，把它粘贴到 GitHub 的表单里。诊断信息只在你的剪贴板里，不会自动发送；登录令牌、邮箱和你的用户名都已去掉。",
+                               "Click Copy diagnostics, then Report a problem and paste it into the GitHub form. It only goes to your clipboard — nothing is sent — and sign-in tokens, emails and your user name are removed."),
+                             maxWidth: nil)
+        let col = vstack([t, d, hstack([copy, report], spacing: 8)], spacing: 3)
+        col.setCustomSpacing(10, after: d)
+        d.widthAnchor.constraint(equalTo: col.widthAnchor).isActive = true
+        c.addRow(fillRow([iconTile("stethoscope", size: 36), col], fill: col, alignment: .top))
+        return c
+    }
+
+    // MARK: - Getting started (4 steps)
+
+    private func gettingStarted() {
+        add(sectionTitle(L("开始使用", "Getting started")))
+        content.setCustomSpacing(10, after: content.arrangedSubviews.last!)
+        let c = CardBox(title: nil)
+        c.stack.spacing = 14
+        let setUp = CFButton(L("设置 Google Drive…", "Set Up Google Drive…"), style: .primary, size: .small) {
+            NotificationCenter.default.post(name: .cfShowOnboarding, object: nil)
+        }
+        setUpButton = setUp
+        syncSetUpButton()
+        engine.uiChange.sink { [weak self] in self?.syncSetUpButton() }.store(in: &cancellables)
+        let steps: [(String, String, NSView?)] = [
+            (L("连接 Google Drive", "Connect Google Drive"),
+             L("在浏览器里登录 Google，大约一分钟；大量备份推荐用你自己的 Google 通道。", "Sign in to Google in your browser — about a minute. For big backups, use your own Google key."),
+             setUp),
+            (L("插上储存卡，或把文件夹拖进窗口", "Plug in a card or drag a folder onto the window"),
+             L("按「日期 项目 / 子场次（可选）/ 机位」建文件夹；同一机位的第二张卡进「Card 2」，不会互相覆盖。老的「卡名_日期」在「设置 → 储存卡备份 → 经典」。",
+               "Folders follow date + project / optional sub-shoot / camera; a second card from the same camera goes into “Card 2”, so cards never overwrite each other. The old CardName_date layout is under Settings → Card backups → Classic."), nil),
+            (L("让它传", "Let it run"),
+             L("多个文件同时上传；断网自动重试，Mac 不会睡着。可以整夜挂机。", "Several files upload at once; it retries when the network drops and keeps the Mac awake. Fine to leave overnight."), nil),
+            (L("看到「已校验」再格式化", "Format the card once it says Verified"),
+             L("传完会自动核对一遍；显示「已校验·可放心格式化」就表示网盘里一个不少。", "Every backup is checked when it finishes; “Verified · safe to format” means everything is in Drive."), nil),
+        ]
+        for (i, s) in steps.enumerated() {
+            if i > 0 { c.addDivider() }
+            let n = osdLabel(String(format: "%02d", i + 1), color: Theme.accent, size: 12)
+            n.widthAnchor.constraint(equalToConstant: 26).isActive = true
+            let t = makeLabel(s.0); t.font = .systemFont(ofSize: 13.5, weight: .semibold)
+            let d = captionLabel(s.1, maxWidth: nil)
+            let col = vstack([t, d], spacing: 3)
+            d.widthAnchor.constraint(equalTo: col.widthAnchor).isActive = true
+            col.setContentHuggingPriority(.defaultLow, for: .horizontal)
+            var row: [NSView] = [n, col]
+            if let b = s.2 { row.append(b) }
+            c.addRow(hstack(row, spacing: 10, alignment: .centerY))
+        }
+        add(c)
+    }
+
+    private func syncSetUpButton() {
+        let hasDrive = engine.remotes.contains { $0.isDrive }
+        if setUpButton?.isHidden != hasDrive { setUpButton?.isHidden = hasDrive }
+    }
+
+    // MARK: - Troubleshooting, keyed to the exact error text
+
+    private func troubleshooting() {
+        add(sectionHeader(L("常见问题排查", "Troubleshooting"), detail: L("按你看到的错误文字查找", "find the exact text you see")))
+        content.setCustomSpacing(10, after: content.arrangedSubviews.last!)
+        let c = CardBox(title: nil)
+        c.stack.spacing = 12
+        for (i, code) in QueueEngine.troubleshootingCodes.enumerated() {
+            let d = QueueEngine.make(code)
+            if i > 0 { c.addDivider() }
+            // Google's error texts are long: wrap inside the column so nothing is cut off
+            let err = makeLabel(d.errorText, multiline: true, mono: true); err.font = Theme.mono(11.5, .medium); err.textColor = .systemOrange
+            err.isSelectable = true
+            let t = makeLabel(d.title, multiline: true); t.font = .systemFont(ofSize: 13, weight: .semibold)
+            let dt = captionLabel(d.detail, maxWidth: nil)
+            let col = vstack([err, t, dt], spacing: 3)
+            for v in [err, t, dt] { v.widthAnchor.constraint(equalTo: col.widthAnchor).isActive = true }
+            var row: [NSView] = [col]
+            if let b = fixButton(d) { row.append(b) }
+            c.addRow(fillRow(row, fill: col, alignment: .centerY))
+        }
+        add(c)
+    }
+
+    private func fixButton(_ d: GoogleDiagnosis) -> NSView? {
+        guard let title = d.fixTitle else { return nil }
+        switch d.fix {
+        case .none, .retry: return nil
+        case .openURL, .privacySettings, .ownKeyWizard, .signInAgain:
+            let sym: String
+            switch d.fix { case .openURL, .privacySettings: sym = "arrow.up.right"; case .ownKeyWizard: sym = "key"; default: sym = "arrow.triangle.2.circlepath" }
+            return CFButton(title, style: .secondary, size: .small, symbol: sym) { [weak self] in
+                guard let self else { return }
+                let remote = self.engine.defaultDestRemote.flatMap { self.engine.remote(named: $0)?.isDrive == true ? $0 : nil }
+                    ?? self.engine.remotes.first(where: { $0.isDrive })?.name
+                performGoogleFix(d.fix, from: self, engine: self.engine, remote: remote, retry: nil)
+            }
+        }
     }
 }

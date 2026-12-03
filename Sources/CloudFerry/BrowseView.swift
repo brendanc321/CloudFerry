@@ -1,5 +1,6 @@
 import AppKit
 import AVKit
+import Combine
 import UniformTypeIdentifiers
 
 // 浏览网盘（v1.3）：像访达一样的网盘文件管理器
@@ -49,6 +50,9 @@ final class FileTileView: NSView {
     let durationLabel = NSTextField(labelWithString: "")
     private let durationBG = NSView()
     private let sharedIcon = NSImageView()
+    private let destBadge = NSImageView()
+    private let sizeSpinner = NSProgressIndicator()
+    private var sizing = false
     var isSelected = false { didSet { needsDisplay = true; restyle() } }
     var isDropTarget = false { didSet { needsDisplay = true } }
     var hasThumbnail = false { didSet { needsLayout = true; needsDisplay = true } }
@@ -75,7 +79,17 @@ final class FileTileView: NSView {
         sharedIcon.image = NSImage(systemSymbolName: "person.2.fill", accessibilityDescription: nil)
         sharedIcon.symbolConfiguration = .init(pointSize: 9, weight: .semibold)
         sharedIcon.contentTintColor = .secondaryLabelColor
-        for v in [imageView, nameLabel, detailLabel, durationBG, durationLabel, sharedIcon] as [NSView] { addSubview(v) }
+        destBadge.image = NSImage(systemSymbolName: "tray.and.arrow.up.fill", accessibilityDescription: L("备份目的地", "Backup destination"))
+        destBadge.symbolConfiguration = .init(pointSize: 9, weight: .bold)
+        destBadge.contentTintColor = Theme.onAccent
+        destBadge.imageScaling = .scaleNone
+        destBadge.wantsLayer = true
+        destBadge.layer?.cornerRadius = 9
+        destBadge.layer?.borderWidth = 1.5
+        destBadge.toolTip = L("备份目的地：新的备份会传到这里", "Backup destination: new backups go here")
+        destBadge.isHidden = true
+        sizeSpinner.style = .spinning; sizeSpinner.controlSize = .mini; sizeSpinner.isDisplayedWhenStopped = false
+        for v in [imageView, nameLabel, detailLabel, durationBG, durationLabel, sharedIcon, destBadge, sizeSpinner] as [NSView] { addSubview(v) }
     }
     required init?(coder: NSCoder) { fatalError() }
 
@@ -86,6 +100,16 @@ final class FileTileView: NSView {
         needsLayout = true
     }
     func setShared(_ on: Bool) { sharedIcon.isHidden = !on }
+    func setDestination(_ on: Bool) { destBadge.isHidden = !on; needsLayout = true }
+    override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); needsLayout = true }
+    /// Size line under the name. sizing: a folder walk will update it (mini spinner; static "…" with Reduce Motion)
+    func setSize(_ text: String, sizing s: Bool, dim: Bool, reduceMotion: Bool) {
+        sizing = s && !reduceMotion
+        detailLabel.stringValue = (s && reduceMotion) ? (text.isEmpty ? "…" : text + " …") : text
+        detailLabel.textColor = dim ? .quaternaryLabelColor : .tertiaryLabelColor
+        if sizing { sizeSpinner.startAnimation(nil) } else { sizeSpinner.stopAnimation(nil) }
+        needsLayout = true
+    }
 
     override func layout() {
         super.layout()
@@ -112,6 +136,20 @@ final class FileTileView: NSView {
             durationLabel.frame = durationBG.frame.offsetBy(dx: 3, dy: 0)
         }
         sharedIcon.frame = NSRect(x: thumbRect.maxX - 16, y: thumbRect.maxY - 16, width: 14, height: 14)
+        if !destBadge.isHidden {
+            // Finder-style badge on the folder's lower-right corner (the folder art fills ~75 % of the icon box)
+            let box = imageView.frame, d: CGFloat = 18
+            destBadge.frame = NSRect(x: box.maxX - box.width * 0.07 - d * 0.75, y: box.minY + box.height * 0.13 - d * 0.2, width: d, height: d)
+            effectiveAppearance.performAsCurrentDrawingAppearance {
+                destBadge.layer?.backgroundColor = Theme.accent.cgColor
+                destBadge.layer?.borderColor = NSColor.windowBackgroundColor.cgColor
+            }
+        }
+        if sizing {
+            let tw = detailLabel.stringValue.isEmpty ? 0 : ceil(detailLabel.attributedStringValue.size().width)
+            let x = tw == 0 ? bounds.midX - 5 : bounds.midX - tw / 2 - 14
+            sizeSpinner.frame = NSRect(x: x, y: detailLabel.frame.midY - 5, width: 10, height: 10)
+        }
     }
 
     private func restyle() {
@@ -163,21 +201,29 @@ func chamferPath(_ r: NSRect, cut c0: CGFloat) -> NSBezierPath {
 final class BrowseCollectionView: NSCollectionView {
     var onKey: ((NSEvent) -> Bool)?
     var onBackgroundMenu: (() -> NSMenu?)?
+    /// Setting selectionIndexPaths in code doesn't call the delegate: tell the page so the status bar stays right
+    var onProgrammaticSelect: (() -> Void)?
+    var onDragExit: (() -> Void)?
     override func keyDown(with event: NSEvent) { if onKey?(event) != true { super.keyDown(with: event) } }
     override func menu(for event: NSEvent) -> NSMenu? {
         let p = convert(event.locationInWindow, from: nil)
         if let ip = indexPathForItem(at: p) {
-            if !selectionIndexPaths.contains(ip) { selectionIndexPaths = [ip] }
+            if !selectionIndexPaths.contains(ip) { selectionIndexPaths = [ip]; onProgrammaticSelect?() }
             return menu
         }
-        selectionIndexPaths = []
+        if !selectionIndexPaths.isEmpty { selectionIndexPaths = []; onProgrammaticSelect?() }
         return onBackgroundMenu?() ?? menu
     }
+    override func draggingExited(_ sender: NSDraggingInfo?) { super.draggingExited(sender); onDragExit?() }
+    override func draggingEnded(_ sender: NSDraggingInfo) { super.draggingEnded(sender); onDragExit?() }
 }
 
 final class BrowseListTable: NSTableView {
     var onKey: ((NSEvent) -> Bool)?
+    var onDragExit: (() -> Void)?
     override func keyDown(with event: NSEvent) { if onKey?(event) != true { super.keyDown(with: event) } }
+    override func draggingExited(_ sender: NSDraggingInfo?) { super.draggingExited(sender); onDragExit?() }
+    override func draggingEnded(_ sender: NSDraggingInfo) { super.draggingEnded(sender); onDragExit?() }
     override func menu(for event: NSEvent) -> NSMenu? {
         let r = row(at: convert(event.locationInWindow, from: nil))
         if r >= 0, !selectedRowIndexes.contains(r) { selectRowIndexes(IndexSet(integer: r), byExtendingSelection: false) }
@@ -188,6 +234,8 @@ final class BrowseListTable: NSTableView {
 final class BrowseNameCell: NSTableCellView {
     let icon = NSImageView()
     let label = NSTextField(labelWithString: "")
+    private let badge = NSImageView()
+    private var labelTrailing: NSLayoutConstraint!
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         icon.imageScaling = .scaleProportionallyUpOrDown
@@ -195,18 +243,30 @@ final class BrowseNameCell: NSTableCellView {
         label.translatesAutoresizingMaskIntoConstraints = false
         label.lineBreakMode = .byTruncatingMiddle
         label.font = .systemFont(ofSize: 13)
-        addSubview(icon); addSubview(label)
+        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        badge.image = NSImage(systemSymbolName: "tray.and.arrow.up.fill", accessibilityDescription: L("备份目的地", "Backup destination"))
+        badge.symbolConfiguration = .init(pointSize: 10, weight: .semibold)
+        badge.contentTintColor = Theme.accent
+        badge.toolTip = L("备份目的地：新的备份会传到这里", "Backup destination: new backups go here")
+        badge.translatesAutoresizingMaskIntoConstraints = false
+        badge.isHidden = true
+        addSubview(icon); addSubview(label); addSubview(badge)
         imageView = icon; textField = label
+        labelTrailing = label.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -4)
         NSLayoutConstraint.activate([
             icon.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
             icon.centerYAnchor.constraint(equalTo: centerYAnchor),
             icon.widthAnchor.constraint(equalToConstant: 20), icon.heightAnchor.constraint(equalToConstant: 20),
             label.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 8),
-            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
+            labelTrailing,
             label.centerYAnchor.constraint(equalTo: centerYAnchor),
+            badge.leadingAnchor.constraint(equalTo: label.trailingAnchor, constant: 5),
+            badge.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])
     }
     required init?(coder: NSCoder) { fatalError() }
+    /// Teal marker on the folder new backups go to
+    func setDestination(_ on: Bool) { badge.isHidden = !on; labelTrailing.constant = on ? -22 : -4 }
 }
 
 // MARK: - 左侧栏
@@ -214,43 +274,75 @@ final class BrowseNameCell: NSTableCellView {
 final class BrowseSourceRow: NSView {
     var onClick: (() -> Void)?
     var onMenu: (() -> NSMenu?)?
-    var selected = false { didSet { needsDisplay = true; title.textColor = selected ? .labelColor : .secondaryLabelColor; icon.contentTintColor = selected ? Theme.accent : .secondaryLabelColor } }
+    /// Drops onto this row (move / upload into that location) + spring-loading
+    let drop = DropTargetHelper()
+    var selected = false {
+        didSet { needsDisplay = true; title.textColor = selected ? .labelColor : .secondaryLabelColor; icon.contentTintColor = selected ? Theme.accent : .secondaryLabelColor }
+    }
     private var hovering = false { didSet { needsDisplay = true } }
+    private var dropping = false { didSet { needsDisplay = true } }
     private let icon = NSImageView()
     private let title = makeLabel("", size: 12.5, weight: .medium, color: .secondaryLabelColor)
+    private let detail = NSTextField(labelWithString: "")
 
-    init(symbol: String, text: String) {
+    init(symbol: String, text: String, detail d: String? = nil, tip: String? = nil) {
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
         icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
         icon.symbolConfiguration = .init(pointSize: 12, weight: .medium)
         icon.contentTintColor = .secondaryLabelColor
         title.stringValue = text
-        title.lineBreakMode = .byTruncatingTail
+        // Middle: keeps the end ("EOS_DIG…· 11-20"), which is what tells two same-named backups apart
+        title.lineBreakMode = .byTruncatingMiddle
         title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        let h = hstack([icon, title], spacing: 8)
+        detail.font = Typo.number(10.5)
+        detail.textColor = .tertiaryLabelColor
+        detail.stringValue = d ?? ""
+        detail.isHidden = (d ?? "").isEmpty
+        detail.alignment = .right
+        detail.setContentCompressionResistancePriority(.required, for: .horizontal)
+        detail.setContentHuggingPriority(.required, for: .horizontal)
+        let h = hstack([icon, title, flexibleSpacer(), detail], spacing: 8)
+        h.setCustomSpacing(4, after: title)
         h.translatesAutoresizingMaskIntoConstraints = false
         icon.widthAnchor.constraint(equalToConstant: 18).isActive = true
         addSubview(h)
         NSLayoutConstraint.activate([
             heightAnchor.constraint(equalToConstant: 28),
             h.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
-            h.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -8),
+            h.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
             h.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect], owner: self))
-        toolTip = text
+        toolTip = tip ?? text
+        registerForDraggedTypes(DropTargetHelper.types)
+        drop.onHighlight = { [weak self] on in self?.dropping = on }
     }
     required init?(coder: NSCoder) { fatalError() }
+    func setDetail(_ s: String) {
+        guard detail.stringValue != s else { return }
+        detail.stringValue = s; detail.isHidden = s.isEmpty
+    }
     override func mouseEntered(with event: NSEvent) { hovering = true }
     override func mouseExited(with event: NSEvent) { hovering = false }
     override func mouseUp(with event: NSEvent) { onClick?() }
     override func menu(for event: NSEvent) -> NSMenu? { onMenu?() }
     override func draw(_ dirtyRect: NSRect) {
+        let r = bounds.insetBy(dx: 2, dy: 1)
+        if dropping {
+            Theme.accent.withAlphaComponent(0.22).setFill()
+            chamferPath(r, cut: 6).fill()
+            return
+        }
         guard selected || hovering else { return }
         NSColor.labelColor.withAlphaComponent(selected ? 0.10 : 0.05).setFill()
-        chamferPath(bounds.insetBy(dx: 2, dy: 1), cut: 6).fill()
+        chamferPath(r, cut: 6).fill()
     }
+    override func draggingEntered(_ s: NSDraggingInfo) -> NSDragOperation { drop.entered(s) }
+    override func draggingUpdated(_ s: NSDraggingInfo) -> NSDragOperation { drop.updated(s) }
+    override func draggingExited(_ s: NSDraggingInfo?) { drop.exited() }
+    override func draggingEnded(_ s: NSDraggingInfo) { drop.exited() }
+    override func performDragOperation(_ s: NSDraggingInfo) -> Bool { drop.performDrop(s) }
 }
 
 // MARK: - 浏览页
@@ -259,25 +351,70 @@ final class BrowseSourceRow: NSView {
 final class BrowseVC: NSViewController, Refreshable, NSCollectionViewDataSource, NSCollectionViewDelegate,
                       NSTableViewDataSource, NSTableViewDelegate, NSFilePromiseProviderDelegate, NSMenuDelegate {
     let engine: QueueEngine
+    static let autoSizeKey = "cf.browseAutoSize"
+
+    /// A spot in the Back / Forward history, with what was selected there and how far it was scrolled
+    struct Place {
+        var root: BrowseRoot
+        var path: String
+        var selection: [String] = []
+        var scrollY: CGFloat? = nil
+    }
+    enum PageState: Equatable { case loading, loaded, failed(String), noRemote }
+    struct SourceItem { let root: BrowseRoot; let path: String?; let row: BrowseSourceRow }
+    struct RecentDest { let spec: String; let path: String; let label: String; let when: Date?; let fs: String }
+    struct SizeShown { var text: String; var sizing = false; var dim = false; var unknown = false; var tip: String? = nil }
+    private enum SizeAction { case none, recalc, retry, calculate, calculateNow }
 
     // 位置 + 历史
     private var root: BrowseRoot?
     private var path = ""
-    private var back: [(BrowseRoot, String)] = []
-    private var forward: [(BrowseRoot, String)] = []
+    private var back: [Place] = []
+    private var forward: [Place] = []
+    /// Selection / scroll to restore once the entries of `key` are on screen (Back, Forward, Up, reveal)
+    private var pendingRestore: (key: String, selection: [String], scrollY: CGFloat?)?
+    /// reveal(): if the location turns out to be a file, open its folder with the file selected; if it's gone,
+    /// the nearest folder above it (`missing`: the name that was asked for, for the message)
+    private var revealFallback: (key: String, root: BrowseRoot, path: String, missing: String?)?
+
+    /// reveal() asked for before the engine / that cloud was ready: done on the next engine tick
+    private var pendingReveal: (remote: String, path: String, select: String?)?
 
     // 数据
-    private var allEntries: [RemoteEntry] = []
+    private var allEntries: [RemoteEntry] = [] { didSet { dupPaths = Self.duplicateDirs(allEntries) } }
+    /// Folders in the open folder that share their name with a sibling (Drive allows it): no size of their own
+    private var dupPaths: Set<String> = []
+    /// "spec:stableID" of folders a finished walk covered but gave no number (don't ask again for 10 min)
+    private var noRecordAfterWalk: [String: Date] = [:]
+    /// Refresh (⌘R / menu): walk this folder's sizes again once the new listing is in
+    private var forceSizesOnListing = false
+    private var lastTransferring = false
+    private var recentRows: [(row: BrowseSourceRow, when: Date?)] = []
+    private var lastAgeRefresh = Date.distantPast
+    private var entriesKey = ""                     // the folder allEntries belongs to (cacheKey)
+    private var shownKey = ""                       // the folder the grid / list currently shows
     private var entries: [RemoteEntry] = []
     private var meta: [String: DriveFileMeta] = [:]
     private var cache: [String: [RemoteEntry]] = [:]
+    private var metaCache: [String: [String: DriveFileMeta]] = [:]
+    private var knownIDs: [String: String] = [:]    // "spec:path" → Drive folder ID (learned from listings)
     private var loadToken = 0
-    private var sortKey = UserDefaults.standard.string(forKey: "cf.browseSort") ?? "name"
+    private var pageState: PageState = .loading
+    private var loadingSince: Date?
+    private var sortKey = Prefs.string(forKey: "cf.browseSort") ?? "name"
     private var sortAsc = true
+    private var engineSub: AnyCancellable?
+    private var sidebarSignature = ""
+    private var recentCache: (stamp: String, list: [RecentDest]) = ("", [])
+    private var applyingSelection = false
+    private var shownGrid = true
+    private let itemSpring = SpringLoader()
+    private var springPath: String?
+    private weak var infoSheet: InfoSheetVC?
 
     // 界面
     private let sourceStack = NSStackView()
-    private var sourceRows: [(BrowseRoot, BrowseSourceRow)] = []
+    private var sourceRows: [SourceItem] = []
     private let backBtn = CFButton("", style: .icon, symbol: "chevron.left")
     private let fwdBtn = CFButton("", style: .icon, symbol: "chevron.right")
     private let breadcrumb = NSStackView()
@@ -291,13 +428,23 @@ final class BrowseVC: NSViewController, Refreshable, NSCollectionViewDataSource,
     private let table = BrowseListTable()
     private let listScroll = NSScrollView()
     private let emptyView = NSStackView()
+    private let emptyIcon = NSImageView()
+    private let emptySpinner = NSProgressIndicator()
     private let emptyTitle = makeLabel("", size: 14, weight: .semibold, color: .secondaryLabelColor)
     private let emptySub = makeLabel("", size: 12, color: .tertiaryLabelColor)
+    private let emptyButtons = NSStackView()
     private let statusLabel = makeLabel("", size: 11.5, color: .secondaryLabelColor)
+    private let sizeLabel = makeLabel("", size: 11.5, color: .secondaryLabelColor)
+    private let sizeSpinner = NSProgressIndicator()
+    private let sizeAction = CFButton("", style: .plain, size: .small)
+    private var sizeBox: NSStackView!
+    private var sizeActionKind: SizeAction = .none
     private let infoBanner = makeLabel("", size: 11.5, color: .secondaryLabelColor)
     private let sizeSlider = NSSlider(value: 132, minValue: 92, maxValue: 236, target: nil, action: nil)
     private var gridMode: Bool { viewSeg.selectedSegment == 0 }
     private var tileWidth: CGFloat { CGFloat(sizeSlider.doubleValue) }
+    private var reduceMotion: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+    private var rootSplit: RootSplitVC? { view.window?.contentViewController as? RootSplitVC }
 
     init(engine: QueueEngine) { self.engine = engine; super.init(nibName: nil, bundle: nil) }
     required init?(coder: NSCoder) { fatalError() }
@@ -319,26 +466,32 @@ final class BrowseVC: NSViewController, Refreshable, NSCollectionViewDataSource,
             main.leadingAnchor.constraint(equalTo: divider.trailingAnchor), main.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             main.topAnchor.constraint(equalTo: view.topAnchor), main.bottomAnchor.constraint(equalTo: view.bottomAnchor),
         ])
+        FolderSizer.shared.engine = engine
+        FolderSizer.shared.onEvent = { [weak self] ev in self?.sizerEvent(ev) }
+        engineSub = engine.uiChange.sink { [weak self] in self?.engineTick() }
         rebuildSources()
         // 调试：CLOUDFERRY_BROWSE_PATH 指定初始打开的文件夹（截图检查用）
         pendingStartPath = ProcessInfo.processInfo.environment["CLOUDFERRY_BROWSE_PATH"] ?? ""
-        if let first = sourceRows.first?.0 { open(first, path: pendingStartPath, record: false); pendingStartPath = "" } else { showEmpty() }
+        if let first = firstRoot() { go(first, path: pendingStartPath, record: false); pendingStartPath = "" } else { showNoRemote() }
+        startTestHooks()
     }
 
     func refreshOnShow() {
-        let key = engine.remotes.map(\.name).joined(separator: ",")
-        if key != lastRemotesKey { rebuildSources() }
-        if root == nil, let first = sourceRows.first?.0 { open(first, path: pendingStartPath, record: false); pendingStartPath = "" } else { reload(force: false) }
+        if currentSidebarSignature() != sidebarSignature { rebuildSources() } else { refreshRecentAges() }
+        if root == nil {
+            if let first = firstRoot() { go(first, path: pendingStartPath, record: false); pendingStartPath = "" } else { showNoRemote() }
+        } else { reload() }
     }
     private var pendingStartPath = ""
 
     override func viewDidAppear() {
         super.viewDidAppear()
         // 不要一进来就把光标放在搜索框里（键盘操作留给文件区）
-        view.window?.makeFirstResponder(gridMode ? collection : table)
+        view.window?.makeFirstResponder(shownGrid ? collection : table)
     }
     func focusSearch() { view.window?.makeFirstResponder(searchField) }
-    private var lastRemotesKey = ""
+
+    private func firstRoot() -> BrowseRoot? { sourceRows.first { $0.path == nil }?.root }
 
     // MARK: 侧栏
 
@@ -346,15 +499,27 @@ final class BrowseVC: NSViewController, Refreshable, NSCollectionViewDataSource,
         let box = NSView()
         sourceStack.orientation = .vertical; sourceStack.alignment = .leading; sourceStack.spacing = 2
         sourceStack.translatesAutoresizingMaskIntoConstraints = false
+        let doc = FlippedView()
+        doc.translatesAutoresizingMaskIntoConstraints = false
+        doc.addSubview(sourceStack)
+        let scroll = NSScrollView()
+        scroll.drawsBackground = false; scroll.hasVerticalScroller = true; scroll.autohidesScrollers = true
+        scroll.documentView = doc
         let openLink = CFButton(L("打开分享链接…", "Open shared link…"), style: .secondary, size: .small, symbol: "link") { [weak self] in self?.promptOpenLink() }
         openLink.toolTip = L("粘贴朋友发来的 Google Drive 链接，直接在这里浏览、预览、下载（有编辑权限还能上传）",
                              "Paste a Google Drive link from a friend to browse, preview and download it here (upload too, if you can edit)")
-        openLink.translatesAutoresizingMaskIntoConstraints = false
-        box.addSubview(sourceStack); box.addSubview(openLink)
+        for v in [scroll, openLink] as [NSView] { v.translatesAutoresizingMaskIntoConstraints = false; box.addSubview(v) }
         NSLayoutConstraint.activate([
-            sourceStack.topAnchor.constraint(equalTo: box.topAnchor, constant: 18),
-            sourceStack.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 10),
-            sourceStack.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -10),
+            scroll.topAnchor.constraint(equalTo: box.topAnchor),
+            scroll.leadingAnchor.constraint(equalTo: box.leadingAnchor), scroll.trailingAnchor.constraint(equalTo: box.trailingAnchor),
+            scroll.bottomAnchor.constraint(equalTo: openLink.topAnchor, constant: -10),
+            doc.topAnchor.constraint(equalTo: scroll.contentView.topAnchor),
+            doc.leadingAnchor.constraint(equalTo: scroll.contentView.leadingAnchor),
+            doc.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor),
+            sourceStack.topAnchor.constraint(equalTo: doc.topAnchor, constant: 18),
+            sourceStack.leadingAnchor.constraint(equalTo: doc.leadingAnchor, constant: 10),
+            sourceStack.trailingAnchor.constraint(equalTo: doc.trailingAnchor, constant: -10),
+            sourceStack.bottomAnchor.constraint(equalTo: doc.bottomAnchor, constant: -8),
             openLink.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 14),
             openLink.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -16),
         ])
@@ -374,13 +539,61 @@ final class BrowseVC: NSViewController, Refreshable, NSCollectionViewDataSource,
         return wrap
     }
 
+    /// The last 8 distinct places backups went to (completed uploads in History, newest first)
+    private func recentBackups() -> [RecentDest] {
+        let h = engine.history
+        let newest = h.reduce(Date.distantPast) { max($0, $1.finishedAt ?? .distantPast) }
+        let stamp = "\(h.count)|\(newest.timeIntervalSince1970)|" + engine.remotes.map(\.name).joined(separator: ",")
+        if stamp == recentCache.stamp { return recentCache.list }
+        var seen = Set<String>(), out: [RecentDest] = []
+        for j in h.sorted(by: { ($0.finishedAt ?? .distantPast) > ($1.finishedAt ?? .distantPast) })
+        where j.direction == .upload && j.status == .completed {
+            guard let (spec, p) = BrowseFormat.splitFs(j.destFs), engine.remote(named: FolderSizeStore.baseRemote(spec)) != nil else { continue }
+            let key = spec + ":" + p
+            guard seen.insert(key).inserted else { continue }
+            let last = p.isEmpty ? spec : BrowseFormat.shortDestName((p as NSString).lastPathComponent)
+            var label = last
+            if let v = j.volumeName, !v.isEmpty, !last.localizedCaseInsensitiveContains(v) { label = "\(v) · \(last)" }
+            out.append(RecentDest(spec: spec, path: p, label: label, when: j.finishedAt, fs: key))
+            if out.count == 8 { break }
+        }
+        // Same card name twice (EOS_DIGITAL on two days): tell them apart by the folder's date ("· 11-20")
+        let counts = Dictionary(out.map { ($0.label, 1) }, uniquingKeysWith: +)
+        out = out.map { d in
+            guard counts[d.label, default: 0] > 1 else { return d }
+            let tag = BrowseFormat.destDateTag((d.path as NSString).lastPathComponent)
+                ?? d.when.map { Format.dateShort($0) } ?? (d.path as NSString).lastPathComponent
+            return RecentDest(spec: d.spec, path: d.path, label: d.label + " · " + tag, when: d.when, fs: d.fs)
+        }
+        recentCache = (stamp, out)
+        return out
+    }
+
+    /// What the sidebar is built from (the ages of Recent backups update in place, see refreshRecentAges)
+    private func currentSidebarSignature() -> String {
+        engine.remotes.map(\.name).joined(separator: ",") + "|" + BrowseRoot.savedLinks.compactMap(\.folderID).joined(separator: ",")
+            + "|" + recentBackups().map { $0.fs + "=" + $0.label }.joined(separator: ",") + "|" + (Loc.current == .zh ? "zh" : "en")
+    }
+
+    private func refreshRecentAges() {
+        lastAgeRefresh = Date()
+        for r in recentRows { r.row.setDetail(BrowseFormat.compactAge(r.when)) }
+    }
+
     private func rebuildSources() {
-        lastRemotesKey = engine.remotes.map(\.name).joined(separator: ",")
+        sidebarSignature = currentSidebarSignature()
         sourceStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
         sourceRows = []
-        func add(_ r: BrowseRoot, removable: Bool = false) {
-            let row = BrowseSourceRow(symbol: r.symbol, text: r.title)
-            row.onClick = { [weak self] in self?.open(r, path: "") }
+        recentRows = []
+        lastAgeRefresh = Date()
+        func add(_ r: BrowseRoot, path p: String? = nil, symbol: String? = nil, text: String? = nil,
+                 detail: String? = nil, tip: String? = nil, removable: Bool = false) {
+            let row = BrowseSourceRow(symbol: symbol ?? r.symbol, text: text ?? r.title, detail: detail, tip: tip)
+            let dir = p ?? ""
+            row.onClick = { [weak self] in self?.go(r, path: dir) }
+            row.drop.validate = { [weak self] info in self?.dropOperation(info, root: r, dir: dir) ?? [] }
+            row.drop.perform = { [weak self] info in self?.handleDrop(info, root: r, dir: dir) ?? false }
+            row.drop.spring = { [weak self] in self?.go(r, path: dir) }
             if removable {
                 row.onMenu = { [weak self] in
                     let m = NSMenu()
@@ -390,7 +603,7 @@ final class BrowseVC: NSViewController, Refreshable, NSCollectionViewDataSource,
             }
             sourceStack.addArrangedSubview(row)
             row.widthAnchor.constraint(equalTo: sourceStack.widthAnchor).isActive = true
-            sourceRows.append((r, row))
+            sourceRows.append(SourceItem(root: r, path: p, row: row))
         }
         let remotes = engine.remotes
         if !remotes.isEmpty {
@@ -411,17 +624,48 @@ final class BrowseVC: NSViewController, Refreshable, NSCollectionViewDataSource,
             sourceStack.addArrangedSubview(sectionLabel(L("链接", "Links")))
             for l in links { add(l, removable: true) }
         }
+        let recents = recentBackups()
+        if !recents.isEmpty {
+            sourceStack.addArrangedSubview(sectionLabel(L("最近备份", "Recent backups")))
+            for d in recents {
+                guard let r = rootFor(spec: d.spec) else { continue }
+                let when = d.when.map { "\n" + L("备份于 ", "Backed up ") + Format.dateShort($0) } ?? ""
+                add(r, path: d.path, symbol: "clock.arrow.circlepath", text: d.label, detail: BrowseFormat.compactAge(d.when), tip: d.fs + when)
+                if let row = sourceRows.last?.row { recentRows.append((row, d.when)) }
+            }
+        }
         highlightSource()
     }
 
-    private func highlightSource() { for (r, row) in sourceRows { row.selected = (r == root) } }
+    private func highlightSource() {
+        let spec = root?.spec
+        let exact = sourceRows.firstIndex { $0.path != nil && $0.root.spec == spec && $0.path == path }
+        for (i, s) in sourceRows.enumerated() {
+            s.row.selected = exact.map { $0 == i } ?? (s.path == nil && s.root.spec == spec)
+        }
+    }
+
+    /// The Browse location for an rclone spec: "gdrive", "gdrive,shared_with_me=true", "gdrive,root_folder_id=…"
+    private func rootFor(spec: String) -> BrowseRoot? {
+        if let s = sourceRows.first(where: { $0.path == nil && $0.root.spec == spec }) { return s.root }
+        let base = FolderSizeStore.baseRemote(spec)
+        guard let rem = engine.remote(named: base) else { return nil }
+        if spec == base { return BrowseRoot(kind: .remote, remote: base, title: rem.isDrive ? L("我的云端硬盘", "My Drive") : base) }
+        if spec == base + ",shared_with_me=true" { return BrowseRoot(kind: .sharedWithMe, remote: base, title: L("与我共享", "Shared with me")) }
+        if let r = spec.range(of: ",root_folder_id=") {
+            let id = String(spec[r.upperBound...].prefix { $0 != "," })
+            return BrowseRoot.savedLinks.first { $0.folderID == id } ?? BrowseRoot(kind: .link, remote: base, folderID: id, title: L("链接", "Link"))
+        }
+        return nil
+    }
 
     @objc private func removeLinkMenu(_ sender: NSMenuItem) {
         guard let id = sender.representedObject as? String else { return }
         BrowseRoot.savedLinks.removeAll { $0.folderID == id }
-        if root?.folderID == id { root = nil }
+        let wasOpen = root?.folderID == id
+        if wasOpen { root = nil }
         rebuildSources()
-        if root == nil, let first = sourceRows.first?.0 { open(first, path: "", record: false) }
+        if wasOpen, let first = firstRoot() { go(first, path: "", record: false) }
     }
 
     // MARK: 主区域
@@ -440,7 +684,9 @@ final class BrowseVC: NSViewController, Refreshable, NSCollectionViewDataSource,
         viewSeg.setToolTip(L("图标视图（缩略图）", "Icon view (thumbnails)"), forSegment: 0)
         viewSeg.setToolTip(L("列表视图", "List view"), forSegment: 1)
         viewSeg.trackingMode = .selectOne
-        viewSeg.selectedSegment = UserDefaults.standard.integer(forKey: "cf.browseView") == 1 ? 1 : 0
+        viewSeg.selectedSegment = Prefs.integer(forKey: "cf.browseView") == 1 ? 1 : 0
+        // 截图 / 自检：CLOUDFERRY_BROWSE_VIEW=list|grid（只在测试数据目录下生效，不写入偏好）
+        if isTestDataDir, let v = ProcessInfo.processInfo.environment["CLOUDFERRY_BROWSE_VIEW"] { viewSeg.selectedSegment = v == "list" ? 1 : 0 }
         viewSeg.target = self; viewSeg.action = #selector(viewModeChanged)
         viewSeg.controlSize = .regular
         viewSeg.selectedSegmentBezelColor = Theme.accent.withAlphaComponent(0.85)
@@ -456,7 +702,7 @@ final class BrowseVC: NSViewController, Refreshable, NSCollectionViewDataSource,
         shareBtn.toolTip = L("共享（获取链接 / 邀请朋友）", "Share (get link / invite people)")
         shareBtn.onAction { [weak self] in self?.shareSelected() }
         let more = CFButton("", style: .icon, symbol: "ellipsis.circle") { [weak self] in self?.showMoreMenu() }
-        more.toolTip = L("排序和更多", "Sort & more")
+        more.toolTip = L("排序、文件夹大小和更多", "Sort, folder sizes & more")
         moreButton = more
         let bar = hstack([backBtn, fwdBtn, breadcrumb, flexibleSpacer(), spinner, viewSeg, searchField, newFolder, upload, shareBtn, more], spacing: 6)
         bar.setCustomSpacing(12, after: fwdBtn); bar.setCustomSpacing(12, after: viewSeg)
@@ -476,6 +722,8 @@ final class BrowseVC: NSViewController, Refreshable, NSCollectionViewDataSource,
         collection.setDraggingSourceOperationMask([.move, .copy], forLocal: true)
         collection.onKey = { [weak self] in self?.handleKey($0) ?? false }
         collection.onBackgroundMenu = { [weak self] in self?.backgroundMenu() }
+        collection.onProgrammaticSelect = { [weak self] in self?.updateStatus() }
+        collection.onDragExit = { [weak self] in self?.cancelItemSpring() }
         collection.menu = itemMenu()
         let click = NSClickGestureRecognizer(target: self, action: #selector(gridDoubleClick(_:)))
         click.numberOfClicksRequired = 2; click.delaysPrimaryMouseButtonEvents = false
@@ -495,23 +743,30 @@ final class BrowseVC: NSViewController, Refreshable, NSCollectionViewDataSource,
         table.setDraggingSourceOperationMask([.move, .copy], forLocal: true)
         table.doubleAction = #selector(listDoubleClick); table.target = self
         table.onKey = { [weak self] in self?.handleKey($0) ?? false }
+        table.onDragExit = { [weak self] in self?.cancelItemSpring() }
         table.menu = itemMenu()
-        for (id, title, w) in [("name", L("名称", "Name"), 360.0), ("size", L("大小", "Size"), 90.0), ("kind", L("种类", "Kind"), 150.0), ("date", L("修改日期", "Date Modified"), 150.0)] {
+        for (id, title, w) in [("name", L("名称", "Name"), 360.0), ("size", L("大小", "Size"), 100.0), ("kind", L("种类", "Kind"), 150.0), ("date", L("修改日期", "Date Modified"), 150.0)] {
             let c = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(id))
-            c.title = title; c.width = CGFloat(w); c.minWidth = 60
+            c.title = title; c.width = CGFloat(w); c.minWidth = id == "name" ? 160 : 60
             c.sortDescriptorPrototype = NSSortDescriptor(key: id, ascending: true)
+            if id == "size" { c.headerCell.alignment = .right }
             table.addTableColumn(c)
         }
+        table.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle
         applyCleanHeader(table)
         listScroll.documentView = table
         listScroll.drawsBackground = false; listScroll.hasVerticalScroller = true; listScroll.autohidesScrollers = true
 
-        // 空状态
-        let emptyIcon = NSImageView(image: NSImage(systemSymbolName: "tray", accessibilityDescription: nil) ?? NSImage())
+        // 空状态 / 读取中 / 失败
         emptyIcon.symbolConfiguration = .init(pointSize: 30, weight: .light); emptyIcon.contentTintColor = .tertiaryLabelColor
-        emptySub.alignment = .center; emptySub.maximumNumberOfLines = 3
-        for v in [emptyIcon, emptyTitle, emptySub] as [NSView] { emptyView.addArrangedSubview(v) }
+        emptySpinner.style = .spinning; emptySpinner.controlSize = .regular; emptySpinner.isDisplayedWhenStopped = false
+        emptyTitle.alignment = .center; emptyTitle.lineBreakMode = .byTruncatingMiddle
+        emptySub.alignment = .center; emptySub.maximumNumberOfLines = 4
+        emptySub.lineBreakMode = .byWordWrapping; emptySub.cell?.wraps = true; emptySub.preferredMaxLayoutWidth = 340
+        emptyButtons.orientation = .horizontal; emptyButtons.spacing = 8
+        for v in [emptyIcon, emptySpinner, emptyTitle, emptySub, emptyButtons] as [NSView] { emptyView.addArrangedSubview(v) }
         emptyView.orientation = .vertical; emptyView.alignment = .centerX; emptyView.spacing = 8
+        emptyView.setCustomSpacing(14, after: emptySub)
 
         for v in [gridScroll, listScroll, emptyView] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false; contentBox.addSubview(v)
@@ -522,25 +777,34 @@ final class BrowseVC: NSViewController, Refreshable, NSCollectionViewDataSource,
             listScroll.topAnchor.constraint(equalTo: contentBox.topAnchor), listScroll.bottomAnchor.constraint(equalTo: contentBox.bottomAnchor),
             listScroll.leadingAnchor.constraint(equalTo: contentBox.leadingAnchor), listScroll.trailingAnchor.constraint(equalTo: contentBox.trailingAnchor),
             emptyView.centerXAnchor.constraint(equalTo: contentBox.centerXAnchor), emptyView.centerYAnchor.constraint(equalTo: contentBox.centerYAnchor, constant: -20),
-            emptyView.widthAnchor.constraint(lessThanOrEqualToConstant: 360),
+            emptyView.widthAnchor.constraint(lessThanOrEqualToConstant: 380),
         ])
 
-        // 状态栏
+        // 状态栏：项目数 · 文件夹大小 · 提示 · 缩略图大小
         sizeSlider.target = self; sizeSlider.action = #selector(sizeChanged)
         sizeSlider.controlSize = .small
-        sizeSlider.doubleValue = UserDefaults.standard.double(forKey: "cf.browseTile").clamped(92, 236, default: 132)
+        sizeSlider.doubleValue = Prefs.double(forKey: "cf.browseTile").clamped(92, 236, default: 132)
         sizeSlider.translatesAutoresizingMaskIntoConstraints = false
-        sizeSlider.widthAnchor.constraint(equalToConstant: 110).isActive = true
+        sizeSlider.widthAnchor.constraint(equalToConstant: 90).isActive = true
         sizeSlider.toolTip = L("缩略图大小", "Thumbnail size")
         infoBanner.font = Typo.caption; infoBanner.lineBreakMode = .byTruncatingTail
         infoBanner.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         statusLabel.font = Typo.number(11.5)
+        statusLabel.lineBreakMode = .byTruncatingTail
+        statusLabel.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(600), for: .horizontal)
+        sizeLabel.font = Typo.number(11.5)
+        sizeLabel.lineBreakMode = .byTruncatingTail
+        sizeLabel.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(500), for: .horizontal)
+        sizeSpinner.style = .spinning; sizeSpinner.controlSize = .mini; sizeSpinner.isDisplayedWhenStopped = false
+        sizeAction.onAction { [weak self] in self?.sizeActionTapped() }
+        sizeBox = hstack([sizeSpinner, sizeLabel, sizeAction], spacing: 5)
+        sizeBox.isHidden = true
         let small = NSImageView(image: NSImage(systemSymbolName: "photo", accessibilityDescription: nil) ?? NSImage())
         small.symbolConfiguration = .init(pointSize: 9, weight: .regular); small.contentTintColor = .tertiaryLabelColor
         let big = NSImageView(image: NSImage(systemSymbolName: "photo", accessibilityDescription: nil) ?? NSImage())
         big.symbolConfiguration = .init(pointSize: 13, weight: .regular); big.contentTintColor = .tertiaryLabelColor
         sliderBox = hstack([small, sizeSlider, big], spacing: 6)
-        let status = hstack([statusLabel, infoBanner, flexibleSpacer(), sliderBox], spacing: 14)
+        let status = hstack([statusLabel, sizeBox, infoBanner, flexibleSpacer(), sliderBox], spacing: 14)
         status.edgeInsets = NSEdgeInsets(top: 0, left: 16, bottom: 0, right: 16)
 
         let topLine = HairlineView(), bottomLine = HairlineView()
@@ -558,7 +822,10 @@ final class BrowseVC: NSViewController, Refreshable, NSCollectionViewDataSource,
             status.leadingAnchor.constraint(equalTo: box.leadingAnchor), status.trailingAnchor.constraint(equalTo: box.trailingAnchor),
             status.bottomAnchor.constraint(equalTo: box.bottomAnchor),
         ])
-        applyViewMode()
+        shownGrid = gridMode
+        gridScroll.isHidden = !shownGrid
+        listScroll.isHidden = shownGrid
+        sliderBox.isHidden = !shownGrid
         return box
     }
     private var moreButton: NSView?
@@ -567,6 +834,23 @@ final class BrowseVC: NSViewController, Refreshable, NSCollectionViewDataSource,
     override func viewDidLayout() {
         super.viewDidLayout()
         updateTileSize()
+        fitListColumns()
+    }
+
+    /// Keep Kind and Date Modified fully visible: the Name column takes whatever width is left.
+    /// (sizeLastColumnToFit measures the exact slack, including the inset style's padding; the slack goes to Name.)
+    private var fittingColumns = false
+    private func fitListColumns() {
+        guard !fittingColumns, !listScroll.isHidden, listScroll.contentView.bounds.width > 100,
+              let name = table.tableColumns.first, !name.isHidden,
+              let last = table.tableColumns.last(where: { !$0.isHidden }), name !== last else { return }
+        fittingColumns = true; defer { fittingColumns = false }
+        let keep = last.width
+        table.sizeLastColumnToFit()
+        let slack = last.width - keep
+        guard abs(slack) >= 1 else { last.width = keep; return }
+        last.width = keep
+        name.width = max(name.minWidth, name.width + slack)
     }
 
     private func updateTileSize() {
@@ -577,53 +861,136 @@ final class BrowseVC: NSViewController, Refreshable, NSCollectionViewDataSource,
     }
 
     @objc private func sizeChanged() {
-        UserDefaults.standard.set(sizeSlider.doubleValue, forKey: "cf.browseTile")
+        Prefs.set(sizeSlider.doubleValue, forKey: "cf.browseTile")
         updateTileSize()
         loadVisibleThumbs()
     }
 
     @objc private func viewModeChanged() {
-        UserDefaults.standard.set(viewSeg.selectedSegment, forKey: "cf.browseView")
+        Prefs.set(viewSeg.selectedSegment, forKey: "cf.browseView")
         applyViewMode()
     }
 
+    /// Switch grid ↔ list, keeping the same items selected
     private func applyViewMode() {
-        gridScroll.isHidden = !gridMode
-        listScroll.isHidden = gridMode
-        sliderBox?.isHidden = !gridMode
+        let ids = Set(selected().map(stableID))
+        shownGrid = gridMode
+        gridScroll.isHidden = !shownGrid
+        listScroll.isHidden = shownGrid
+        sliderBox?.isHidden = !shownGrid
         reloadViews()
+        fitListColumns()
+        let rows = entries.indices.filter { matches(entries[$0], ids) }
+        applySelection(rows)
+        if let f = rows.first { scrollTo(f) }
+        updateStatus()
+        if view.window?.firstResponder === collection || view.window?.firstResponder === table {
+            view.window?.makeFirstResponder(shownGrid ? collection : table)
+        }
     }
 
     // MARK: 导航
 
-    private func open(_ r: BrowseRoot, path p: String, record: Bool = true) {
-        if record, let cur = root { back.append((cur, path)); forward.removeAll() }
+    private func currentPlace() -> Place? {
+        guard let r = root else { return nil }
+        return Place(root: r, path: path, selection: selected().map(stableID), scrollY: scrollY())
+    }
+
+    /// Open a location. restore: put back selection + scroll (Back / Forward); select: items to select once listed.
+    private func go(_ r: BrowseRoot, path p: String, record: Bool = true, restore: Place? = nil, select: [String] = []) {
+        if record, let cur = currentPlace(), !(cur.root.spec == r.spec && cur.path == p) {
+            back.append(cur); forward.removeAll()
+            if back.count > 200 { back.removeFirst(back.count - 200) }
+        }
         root = r; path = p
         searchField.stringValue = ""
+        FolderSizer.shared.focus(spec: r.spec, path: p)
+        pendingRestore = (cacheKey, restore?.selection ?? select, restore?.scrollY)
         highlightSource()
         rebuildBreadcrumb()
         updateNavButtons()
-        reload(force: false)
+        updateInfoBanner()
+        reload()
     }
     private func goBack() {
-        guard let (r, p) = back.popLast() else { return }
-        if let cur = root { forward.append((cur, path)) }
-        root = r; path = p; highlightSource(); rebuildBreadcrumb(); updateNavButtons(); reload(force: false)
+        guard let pl = back.popLast() else { return }
+        if let cur = currentPlace() { forward.append(cur) }
+        go(pl.root, path: pl.path, record: false, restore: pl)
     }
     private func goForward() {
-        guard let (r, p) = forward.popLast() else { return }
-        if let cur = root { back.append((cur, path)) }
-        root = r; path = p; highlightSource(); rebuildBreadcrumb(); updateNavButtons(); reload(force: false)
+        guard let pl = forward.popLast() else { return }
+        if let cur = currentPlace() { back.append(cur) }
+        go(pl.root, path: pl.path, record: false, restore: pl)
     }
+    /// Up one level, with the folder we came from selected (like Finder)
     private func goUp() {
         guard let r = root, !path.isEmpty else { return }
-        open(r, path: (path as NSString).deletingLastPathComponent)
+        go(r, path: FolderWalkMath.parent(path), select: [path])
     }
     private func enter(_ e: RemoteEntry) {
         guard let r = root, e.isDir else { return }
-        open(r, path: e.path)
+        if let id = e.fileID, !id.isEmpty { knownIDs[r.spec + ":" + e.path] = id }
+        go(r, path: e.path)
     }
     private func updateNavButtons() { backBtn.isEnabled = !back.isEmpty; fwdBtn.isEnabled = !forward.isEmpty }
+
+    /// Show a location from elsewhere in the app (History, Transfers, notifications). `remote` is a remote name, an
+    /// rclone spec, or a whole "remote:path"; `select` is an item name or path to select there.
+    func reveal(remote: String, path p0: String, select: String? = nil) {
+        var spec = remote, p = p0
+        if let (s, rest) = BrowseFormat.splitFs(remote) { spec = s; if p.isEmpty { p = rest } }
+        p = p.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard let r = rootFor(spec: spec) else {
+            if !engine.ready || engine.remotes.isEmpty {
+                // Asked for before the engine listed its clouds (app just launched): do it on the next engine tick
+                pendingReveal = (remote, p0, select)
+                return
+            }
+            setWarning(L("找不到这个网盘：", "This cloud isn't connected: ") + spec)
+            return
+        }
+        pendingReveal = nil
+        var sel: [String] = []
+        if let s = select?.trimmingCharacters(in: CharacterSet(charactersIn: "/")), !s.isEmpty {
+            sel = [s.contains("/") || p.isEmpty ? s : p + "/" + s]
+        }
+        go(r, path: p, select: sel)
+        if !p.isEmpty { revealFallback = (cacheKey, r, p, nil) }
+    }
+
+    /// reveal() landed on something that can't be listed as a folder. A file: open its folder with it selected.
+    /// Gone (moved / deleted backup folder): open the nearest folder above that exists, and say so. Anything else
+    /// (network, permissions) returns false so the normal "Couldn't load" state shows with Retry.
+    private func revealFallbackTo(_ r: BrowseRoot, _ p: String, missing: String?) async -> Bool {
+        guard let client = engine.client else { return false }
+        var gone = false
+        do {
+            let st = try await client.call("operations/stat", ["fs": r.spec + ":", "remote": p], timeout: 60)
+            if let item = st["item"] as? [String: Any] {
+                if (item["IsDir"] as? Bool) == true { return false }
+                go(r, path: FolderWalkMath.parent(p), record: false, select: [p])
+                return true
+            }
+            gone = true
+        } catch {
+            gone = error.localizedDescription.localizedCaseInsensitiveContains("not found")
+        }
+        guard gone else { return false }
+        let name = missing ?? (p as NSString).lastPathComponent
+        let up = FolderWalkMath.parent(p)
+        go(r, path: up, record: false)
+        if !up.isEmpty { revealFallback = (cacheKey, r, up, name) }   // that one may be gone too: keep climbing
+        setWarning(L("「\(name)」已经不在了（可能被移动或删除），这里是它原来所在的位置",
+                     "“\(name)” isn't there any more (moved or deleted) — showing where it used to be"))
+        return true
+    }
+
+    /// A reveal that arrived before the engine was ready
+    private func applyPendingReveal() {
+        guard let pr = pendingReveal, engine.ready, !engine.remotes.isEmpty else { return }
+        pendingReveal = nil
+        reveal(remote: pr.remote, path: pr.path, select: pr.select)
+    }
 
     private func rebuildBreadcrumb() {
         breadcrumb.arrangedSubviews.forEach { $0.removeFromSuperview() }
@@ -640,55 +1007,114 @@ final class BrowseVC: NSViewController, Refreshable, NSCollectionViewDataSource,
                 breadcrumb.addArrangedSubview(chev)
             }
             let last = i == crumbs.count - 1
-            let b = CFButton(c.0, style: last ? .secondary : .plain, size: .small) { [weak self] in
-                guard let self, let r = self.root, c.1 != self.path else { return }
-                self.open(r, path: c.1)
-            }
+            let target = c.1
+            let b = CFButton(c.0, style: last ? .secondary : .plain, size: .small) { [weak self] in self?.crumbClicked(target) }
             b.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-            breadcrumb.addArrangedSubview(b)
-            // 面包屑可以接收拖放：拖到上一级 = 移动到那里
-            b.registerForDraggedTypes([.cfRemoteItem, .fileURL])
+            if c.0 == "…" { b.toolTip = target }
+            // 面包屑可以接收拖放：拖到上一级 = 移动到那里；悬停片刻自动打开
+            let wrap = CrumbDropView(b)
+            wrap.drop.validate = { [weak self] info in
+                guard let self, let r = self.root else { return [] }
+                return self.dropOperation(info, root: r, dir: target)
+            }
+            wrap.drop.perform = { [weak self] info in
+                guard let self, let r = self.root else { return false }
+                return self.handleDrop(info, root: r, dir: target)
+            }
+            if !last { wrap.drop.spring = { [weak self] in self?.crumbClicked(target) } }
+            breadcrumb.addArrangedSubview(wrap)
         }
+    }
+
+    private func crumbClicked(_ target: String) {
+        guard let r = root, target != path else { return }
+        // Going up: select the folder on the way back down (like Finder's ⌘↑)
+        var sel: [String] = []
+        if FolderWalkMath.isAncestorOrSelf(target, of: path) {
+            let rest = target.isEmpty ? path : String(path.dropFirst(target.count + 1))
+            if let first = rest.split(separator: "/").first { sel = [target.isEmpty ? String(first) : target + "/" + first] }
+        }
+        go(r, path: target, select: sel)
     }
 
     // MARK: 读取
 
     private var cacheKey: String { (root?.spec ?? "") + ":" + path }
 
-    private func reload(force: Bool) {
-        guard let r = root else { showEmpty(); return }
-        let key = cacheKey
-        if !force, let c = cache[key] { allEntries = c; applyFilterSort() }
+    /// Show the current folder: instantly from the listing cache if we have it, otherwise an honest "Loading…";
+    /// then refresh from the cloud in the background.
+    private func reload() {
+        guard let r = root else { showNoRemote(); return }
+        let key = cacheKey, p = path
+        if entriesKey != key {
+            entriesKey = key
+            if let c = cache[key] { allEntries = c; meta = metaCache[key] ?? [:]; pageState = .loaded }
+            else { allEntries = []; meta = [:]; pageState = .loading }
+            applyFilterSort()
+            updateSizeStatus()
+        }
         spinner.startAnimation(nil)
         loadToken += 1
         let token = loadToken
-        let p = path
+        if pageState == .loading {
+            loadingSince = Date()
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 3_200_000_000)
+                guard let self, token == self.loadToken, self.pageState == .loading else { return }
+                self.updateEmptyState()
+            }
+        }
         Task { [weak self] in
             guard let self else { return }
             let list = await self.engine.listPath(remote: r.spec, path: p)
             guard token == self.loadToken else { return }
             self.spinner.stopAnimation(nil)
             guard let list else {
-                self.allEntries = []; self.applyFilterSort()
-                self.emptyTitle.stringValue = L("读取失败", "Couldn't load")
-                self.emptySub.stringValue = (self.engine.lastListError ?? "") + L("\n可能没有权限，或者网络有问题。", "\nYou may not have access, or the network is down.")
-                self.emptyView.isHidden = false
+                let msg = String((self.engine.lastListError ?? "").prefix(240))
+                if let fb = self.revealFallback, fb.key == key {
+                    // reveal() pointed at a file, or at something that's gone: find out which
+                    self.revealFallback = nil
+                    if await self.revealFallbackTo(fb.root, fb.path, missing: fb.missing) { return }
+                    guard token == self.loadToken else { return }
+                }
+                if self.pageState == .loaded {
+                    self.setWarning(L("刷新失败，显示的是之前的内容：", "Couldn't refresh — showing what was here before: ") + msg)
+                } else {
+                    self.pageState = .failed(msg)
+                    self.updateEmptyState()
+                    self.updateStatus()
+                }
                 return
             }
+            if self.revealFallback?.key == key { self.revealFallback = nil }
             self.cache[key] = list
             self.allEntries = list
+            self.pageState = .loaded
             self.applyFilterSort()
+            self.afterListing(r, p, list)
+            self.onTestListed?(key)
             // Google Drive：一次取回这个文件夹的缩略图、视频时长、共享状态
             let m = await self.engine.driveFolderMeta(r, path: p)
             guard token == self.loadToken else { return }
             self.meta = m
-            self.reloadViews()
+            self.metaCache[key] = m
+            if !m.isEmpty { self.refreshVisibleCells() }
         }
-        updateInfoBanner()
+    }
+
+    private func retryLoad() { entriesKey = ""; reload() }
+
+    private func showNoRemote() {
+        root = nil; entries = []; allEntries = []; entriesKey = ""
+        pageState = .noRemote
+        rebuildBreadcrumb()
+        reloadViews()
+        updateSizeStatus()
     }
 
     private func updateInfoBanner() {
         guard let r = root else { infoBanner.stringValue = ""; return }
+        infoBanner.textColor = .secondaryLabelColor
         switch r.kind {
         case .sharedWithMe:
             infoBanner.stringValue = L("别人共享给你的文件 · 有「可编辑」权限的文件夹可以直接拖文件进去上传（占用你自己的空间）",
@@ -700,55 +1126,581 @@ final class BrowseVC: NSViewController, Refreshable, NSCollectionViewDataSource,
         }
     }
 
+    // MARK: 文件夹大小
+
+    private var autoSizeOn: Bool { Prefs.object(forKey: Self.autoSizeKey) as? Bool ?? true }
+    /// Shared-with-me and opened links belong to other people (and can be huge): sizes there only on request
+    private func autoSizeAllowed(_ r: BrowseRoot) -> Bool { autoSizeOn && r.kind == .remote }
+    private func isDrive(_ r: BrowseRoot) -> Bool { engine.remote(named: r.remote)?.isDrive ?? false }
+
+    /// Drive folder ID of spec:path when we know it (stable across moves / renames → better cache key). Learned from
+    /// listings this session, else from earlier walks (so Recent backups / reveal after a relaunch find their number).
+    private func folderID(_ r: BrowseRoot, _ p: String) -> String? {
+        if p.isEmpty { return r.kind == .link ? r.folderID : nil }
+        return knownIDs[r.spec + ":" + p] ?? FolderSizeStore.shared.idForPath(spec: r.spec, path: p)
+    }
+
+    private func sizeRecord(_ e: RemoteEntry) -> FolderSizeRecord? {
+        guard let r = root else { return nil }
+        return FolderSizeStore.shared.lookup(spec: r.spec, path: e.path, id: e.fileID)
+    }
+
+    static func duplicateDirs(_ list: [RemoteEntry]) -> Set<String> {
+        var seen = Set<String>(), dup = Set<String>()
+        for e in list where e.isDir { if !seen.insert(e.path).inserted { dup.insert(e.path) } }
+        return dup
+    }
+
+    /// Folders that get no size of their own (shown as "—" with the reason; never walked automatically)
+    private func uncountableReason(_ e: RemoteEntry) -> String? {
+        guard e.isDir else { return nil }
+        if e.isDriveShortcut {
+            return L("快捷方式：大小算在原文件夹那边，这里不重复计算", "Shortcut — its size counts where the original lives, not here")
+        }
+        if dupPaths.contains(e.path) {
+            return L("这里有同名的文件夹，没法分开计算大小", "Another folder here has the same name, so their sizes can't be told apart")
+        }
+        return nil
+    }
+
+    /// After a folder is listed: fill in what's missing with as little listing as possible.
+    private func afterListing(_ r: BrowseRoot, _ p: String, _ list: [RemoteEntry]) {
+        for e in list where e.isDir { if let id = e.fileID, !id.isEmpty { knownIDs[r.spec + ":" + e.path] = id } }
+        let force = forceSizesOnListing
+        forceSizesOnListing = false
+        planSizes(r, p, list, force: force)
+        updateSizeStatus()
+    }
+
+    /// Decide what to walk for the open folder.
+    ///   · Its own total is derived from its files + its subfolders' sizes whenever all are known (no walk).
+    ///   · A subfolder needs a walk when it has no size, an outdated one, or an old one (FolderSizeStore.ttl).
+    ///   · At the top of a cloud, in very big folders, or when only a few subfolders need it: walk just those, one
+    ///     by one (numbers appear folder by folder, nothing else is listed again). Otherwise one walk of the open
+    ///     folder (a single sweep for many small folders).
+    ///   · Very big subfolders (≥ 50,000 items) keep their number and are refreshed when opened, or with ↻.
+    private func planSizes(_ r: BrowseRoot, _ p: String, _ list: [RemoteEntry], force: Bool = false) {
+        deriveTotal(r, p, list)
+        guard autoSizeAllowed(r) else { return }
+        for t in planTargets(r, p, list, force: force) { requestWalk(r, t.path, id: t.id, manual: false) }
+    }
+
+    /// The walks planSizes asks for (separate so the self-test can check the decisions)
+    private func planTargets(_ r: BrowseRoot, _ p: String, _ list: [RemoteEntry], force: Bool = false) -> [(path: String, id: String?)] {
+        let store = FolderSizeStore.shared, sizer = FolderSizer.shared, now = Date()
+        noRecordAfterWalk = noRecordAfterWalk.filter { now.timeIntervalSince($0.value) < 600 }
+        let dups = Self.duplicateDirs(list)
+        let dirs = list.filter { $0.isDir && !$0.isDriveShortcut && !dups.contains($0.path) }
+        guard !dirs.isEmpty else { return [] }
+        // A walk of this folder (or of one above it) is on its way: it covers every subfolder
+        if sizer.covering(spec: r.spec, path: p) != nil { return [] }
+        var needy: [RemoteEntry] = [], known = 0
+        for c in dirs {
+            let rec = store.lookup(spec: r.spec, path: c.path, id: c.fileID)
+            known += rec?.weight ?? 0
+            if sizer.pending.contains(where: { $0.target.spec == r.spec && $0.target.path == c.path }) { continue }
+            guard let rec else {
+                if sizer.recentlyFailed(.init(spec: r.spec, path: c.path)) || noRecordAfterWalk[r.spec + ":" + stableID(c)] != nil { continue }
+                needy.append(c); continue
+            }
+            if rec.weight >= FolderSizeStore.bigWeight { continue }
+            if force || !FolderSizeStore.isFresh(rec, now: now) { needy.append(c) }
+        }
+        guard !needy.isEmpty else { return [] }
+        let parent = store.lookup(spec: r.spec, path: p, id: folderID(r, p))
+        let big = p.isEmpty || max(parent?.weight ?? 0, known) >= FolderSizeStore.bigWeight
+        if big || (needy.count <= 3 && dirs.count >= needy.count * 2) { return needy.map { ($0.path, $0.fileID) } }
+        return sizer.recentlyFailed(.init(spec: r.spec, path: p)) ? [] : [(p, nil)]
+    }
+
+    /// The open folder's total = its own files + each subfolder's size, once every subfolder has one. At the top
+    /// of a Drive this is how the total is made (the whole Drive is never listed in one go).
+    private func deriveTotal(_ r: BrowseRoot, _ p: String, _ list: [RemoteEntry]) {
+        let store = FolderSizeStore.shared
+        var agg = FolderWalkMath.filesOnly(list)
+        var oldest = Date(), outdated = false
+        let dups = Self.duplicateDirs(list)
+        for c in list where c.isDir && !c.isDriveShortcut {
+            guard !dups.contains(c.path), let rec = store.lookup(spec: r.spec, path: c.path, id: c.fileID) else { return }
+            agg.add(rec.agg)
+            oldest = min(oldest, rec.computedAt)
+            outdated = outdated || rec.isOutdated
+        }
+        let id = folderID(r, p)
+        if let cur = store.lookup(spec: r.spec, path: p, id: id), cur.agg == agg, cur.isOutdated == outdated,
+           cur.computedAt >= oldest.addingTimeInterval(-60) { return }
+        store.storeSingle(spec: r.spec, path: p, id: id, agg, at: oldest, outdated: outdated)
+    }
+
+    private func requestWalk(_ r: BrowseRoot, _ p: String, id: String? = nil, manual: Bool) {
+        if let id, !id.isEmpty, !p.isEmpty { knownIDs[r.spec + ":" + p] = id }
+        FolderSizer.shared.request(.init(spec: r.spec, path: p), rootID: id ?? folderID(r, p),
+                                   skipShortcuts: isDrive(r) && !crossesShortcut(r, p), manual: manual)
+    }
+
+    /// The path goes through a Drive shortcut: walks there must follow shortcuts, or the path doesn't exist
+    private func crossesShortcut(_ r: BrowseRoot, _ p: String) -> Bool {
+        var acc = ""
+        for part in p.split(separator: "/") {
+            acc = acc.isEmpty ? String(part) : acc + "/" + part
+            if knownIDs[r.spec + ":" + acc]?.contains("\t") == true { return true }
+        }
+        return false
+    }
+
+    /// What the size column / tile shows for an entry
+    private func sizeShown(_ e: RemoteEntry) -> SizeShown {
+        if !e.isDir {
+            if e.size < 0 {
+                return SizeShown(text: "—", tip: L("Google 文档 / 表格 / 幻灯片没有固定大小，也不占用存储空间",
+                                                    "Google Docs, Sheets and Slides have no fixed size and don't use storage"))
+            }
+            return SizeShown(text: Format.bytes(e.size))
+        }
+        guard let r = root else { return SizeShown(text: "—", unknown: true) }
+        let sizer = FolderSizer.shared
+        let rec = sizeRecord(e)
+        let walk = sizer.covering(spec: r.spec, path: e.path)
+        let refreshing = walk.map { w in rec.map { $0.computedAt < w.requestedAt || $0.isOutdated } ?? true } ?? false
+        let waiting = refreshing && (walk.map(sizer.isPausedForTransfer) ?? false)
+        if let rec {
+            let files = FolderWalkMath.grouped(rec.files)
+            var tip = L("\(files) 个文件 · \(FolderWalkMath.age(rec.computedAt))计算", "\(files) files · computed \(FolderWalkMath.age(rec.computedAt))")
+            if rec.sizeless > 0 {
+                tip += "\n" + L("另有 \(rec.sizeless) 个 Google 文档（不占空间，未计入）", "Plus \(rec.sizeless) Google Docs (no storage, not counted)")
+            }
+            if rec.isOutdated { tip += "\n" + L("之后里面有变化，这个数字可能已经不准", "Something inside changed since, so this may be out of date") }
+            if waiting { tip += "\n" + L("传输结束后更新", "Updates when the transfer finishes") }
+            else if refreshing { tip += "\n" + L("正在更新…", "Updating…") }
+            else if rec.isOutdated { tip += "\n" + L("打开它就会更新，或右键 →「计算大小」", "Open it to update, or right-click → Calculate Size") }
+            let text = rec.bytes == 0 && rec.sizeless > 0 ? "—" : (rec.isOutdated ? "≈ " : "") + Format.bytes(rec.bytes)
+            return SizeShown(text: text, sizing: refreshing && !waiting, dim: (refreshing && !waiting) || rec.isOutdated, tip: tip)
+        }
+        if let reason = uncountableReason(e) { return SizeShown(text: "—", unknown: true, tip: reason) }
+        if refreshing {
+            if waiting { return SizeShown(text: "—", unknown: true, tip: L("传输结束后再计算", "Worked out when the transfer finishes")) }
+            return SizeShown(text: "", sizing: true, tip: L("正在计算…", "Calculating…"))
+        }
+        if sizer.failures[.init(spec: r.spec, path: e.path)] != nil || sizer.failures[.init(spec: r.spec, path: path)] != nil {
+            return SizeShown(text: "—", unknown: true, tip: L("计算失败，可以在底部状态栏重试", "Couldn't calculate — retry from the status bar"))
+        }
+        return SizeShown(text: "—", unknown: true, tip: L("还没计算 · 右键 →「计算大小」", "Not calculated yet · right-click → Calculate Size"))
+    }
+
+    private func sizerEvent(_ ev: FolderSizer.Event) {
+        switch ev {
+        case .changed:
+            refreshVisibleSizes()
+            updateSizeStatus()
+        case let .finished(t, manual, rec, err, totalsOnly):
+            if let r = root, t.spec == r.spec, pageState == .loaded, entriesKey == cacheKey,
+               FolderWalkMath.isAncestorOrSelf(t.path, of: path) || FolderWalkMath.isAncestorOrSelf(path, of: t.path) {
+                if err == nil && !totalsOnly {
+                    // Covered by this walk but still no number: don't ask again on every listing
+                    for c in allEntries where c.isDir && uncountableReason(c) == nil && FolderWalkMath.isAncestorOrSelf(t.path, of: c.path)
+                        && sizeRecord(c) == nil { noRecordAfterWalk[r.spec + ":" + stableID(c)] = Date() }
+                }
+                planSizes(r, path, allEntries)     // derive the total; a too-big folder continues subfolder by subfolder
+                if sortKey == "size" { applyFilterSort() } else { refreshVisibleSizes() }
+                updateStatus()
+            }
+            updateSizeStatus()
+            if let sheet = infoSheet, sheet.spec == t.spec, sheet.entry.path == t.path { sheet.showResult(rec, error: err) }
+            if manual {
+                let name = t.path.isEmpty ? (rootFor(spec: t.spec)?.title ?? t.spec) : (t.path as NSString).lastPathComponent
+                if let rec {
+                    setInfo(L("「\(name)」= ", "“\(name)” = ") + Format.bytes(rec.bytes)
+                            + L("（\(FolderWalkMath.grouped(rec.files)) 个文件）", " (\(FolderWalkMath.grouped(rec.files)) files)"))
+                } else if let err {
+                    setWarning(L("计算「\(name)」失败：", "Couldn't size “\(name)”: ") + err)
+                }
+            }
+            onTestSizerFinished?(t, rec, err)
+        }
+    }
+
+    /// Bottom bar: this folder's total + its age, or what's being worked on right now
+    private func updateSizeStatus() {
+        guard let r = root, pageState == .loaded else { sizeBox.isHidden = true; sizeSpinner.stopAnimation(nil); return }
+        let sizer = FolderSizer.shared, store = FolderSizeStore.shared
+        let rec = store.lookup(spec: r.spec, path: path, id: folderID(r, path))
+        let failed = sizer.failures[.init(spec: r.spec, path: path)]
+        let countable = allEntries.filter { $0.isDir && uncountableReason($0) == nil }
+        // Being worked on: a walk of this folder (or one above it), or walks of its subfolders one by one
+        let whole = sizer.covering(spec: r.spec, path: path).flatMap { w in
+            (rec.map { $0.computedAt < w.requestedAt || $0.isOutdated } ?? true) ? w : nil
+        }
+        let childWalks = sizer.pending.filter { $0.target.spec == r.spec && !$0.target.path.isEmpty && FolderWalkMath.parent($0.target.path) == path }
+        let active = (whole.map { [$0] } ?? []) + childWalks
+        let waiting = !active.isEmpty && active.allSatisfy(sizer.isPausedForTransfer)
+        let total = rec.map { $0.bytes == 0 && $0.sizeless > 0 ? "—" : Format.bytes($0.bytes) }
+        let age = rec.map { FolderWalkMath.age($0.computedAt) } ?? ""
+        let approx = (rec?.isOutdated ?? false) ? "≈ " : ""
+        var text = "", tip: String? = nil, spin = false, action = SizeAction.none
+        if !active.isEmpty && waiting {
+            if let total {
+                text = L("合计 \(approx)\(total)（\(age)）· 传输结束后更新", "Total \(approx)\(total) (\(age)) · updates after the transfer")
+            } else {
+                text = L("传输结束后再计算文件夹大小", "Folder sizes are worked out after the transfer")
+            }
+            tip = L("自动计算会等传输结束，免得和上传抢 Google Drive 的请求额度", "Automatic sizing waits so it doesn't compete with the upload for Google Drive's request budget")
+            action = .calculateNow
+        } else if !active.isEmpty {
+            spin = true
+            if let w = whole {
+                let n = FolderWalkMath.grouped(w.listed)
+                if let total {
+                    text = L("合计 \(approx)\(total)（\(age)）· 正在更新 · 已扫描 \(n) 项", "Total \(approx)\(total) (\(age)) · updating · \(n) items scanned")
+                } else {
+                    text = L("正在计算 \(countable.count) 个文件夹的大小 · 已扫描 \(n) 项", "Sizing \(countable.count) folders · \(n) items scanned")
+                }
+            } else {
+                let busy = Set(childWalks.map(\.target.path))
+                let done = countable.filter { !busy.contains($0.path) && sizeRecord($0) != nil }.count
+                let m = countable.count
+                if let total {
+                    text = L("合计 \(approx)\(total) · 正在计算文件夹大小（\(done) / \(m)）", "Total \(approx)\(total) · sizing \(done) of \(m) folders")
+                } else {
+                    text = L("正在计算文件夹大小（\(done) / \(m)）", "Sizing \(done) of \(m) folders")
+                }
+            }
+            if sizer.transferring { text += L(" · 传输中，已放慢", " · slowed for the transfer") }
+            text += "…"
+            tip = L("只读取文件列表，不下载任何内容", "Reads the file list only — nothing is downloaded")
+        } else if let rec, let total {
+            if rec.isOutdated {
+                text = L("合计约 \(total) · 之后有变化（\(age)）", "Total ≈ \(total) · changed since (\(age))")
+            } else {
+                text = L("合计 \(total) · \(FolderWalkMath.grouped(rec.files)) 个文件 · \(age)",
+                         "Total \(total) · \(FolderWalkMath.grouped(rec.files)) files · \(age)")
+            }
+            tip = FolderWalkMath.grouped(Int(clamping: rec.bytes)) + L(" 字节", " bytes")
+                + (rec.sizeless > 0 ? "\n" + L("另有 \(rec.sizeless) 个 Google 文档（不占空间）", "Plus \(rec.sizeless) Google Docs (no storage)") : "")
+            action = .recalc
+        } else if let failed {
+            text = L("文件夹大小没算出来", "Couldn't calculate folder sizes"); tip = failed; action = .retry
+        } else if !countable.isEmpty {
+            text = autoSizeAllowed(r) ? "" : (r.kind == .remote ? L("自动计算大小已关闭", "Automatic sizes are off")
+                                                                 : L("共享位置不自动计算大小", "Sizes aren't automatic here"))
+            action = .calculate
+        }
+        sizeBox.isHidden = text.isEmpty && action == .none
+        sizeLabel.stringValue = text
+        sizeLabel.isHidden = text.isEmpty
+        sizeLabel.toolTip = tip
+        if spin && !reduceMotion { sizeSpinner.startAnimation(nil) } else { sizeSpinner.stopAnimation(nil) }
+        if action != sizeActionKind {
+            sizeActionKind = action
+            switch action {
+            case .none: break
+            case .recalc:
+                sizeAction.setTitle(""); sizeAction.setSymbol("arrow.clockwise")
+                sizeAction.toolTip = L("重新计算这里的文件夹大小", "Recalculate folder sizes here")
+            case .retry:
+                sizeAction.setSymbol(nil); sizeAction.setTitle(L("重试", "Retry")); sizeAction.toolTip = nil
+            case .calculate:
+                sizeAction.setSymbol("sum"); sizeAction.setTitle(L("计算大小", "Calculate sizes"))
+                sizeAction.toolTip = L("把这里每个文件夹的大小都算出来（只读取列表）", "Work out the size of every folder here (reads the list only)")
+            case .calculateNow:
+                sizeAction.setSymbol(nil); sizeAction.setTitle(L("现在计算", "Calculate now"))
+                sizeAction.toolTip = L("不等传输结束，现在就算（会稍微占用一点上传的请求额度）",
+                                       "Don't wait for the transfer (uses a little of the upload's request budget)")
+            }
+        }
+        sizeAction.isHidden = action == .none
+    }
+
+    private func sizeActionTapped() {
+        guard let r = root else { return }
+        if sizeActionKind == .calculateNow {
+            // Run the waiting work now, as if asked for by hand
+            let sizer = FolderSizer.shared
+            for w in sizer.pending where !w.manual && w.target.spec == r.spec
+                && (FolderWalkMath.isAncestorOrSelf(w.target.path, of: path) || FolderWalkMath.parent(w.target.path) == path) {
+                sizer.request(w.target, rootID: w.rootID, skipShortcuts: w.skipShortcuts, manual: true)
+            }
+            return
+        }
+        requestWalk(r, path, manual: true)
+    }
+
+    /// Update only the size cells on screen (no reload, so selection / scroll / hover stay put)
+    private func refreshVisibleSizes() {
+        guard !entries.isEmpty else { return }
+        if shownGrid {
+            for ip in collection.indexPathsForVisibleItems() where ip.item < entries.count && entries[ip.item].isDir {
+                if let item = collection.item(at: ip) as? FileTileItem { applySize(item.tile, entries[ip.item]) }
+            }
+        } else {
+            let col = table.column(withIdentifier: NSUserInterfaceItemIdentifier("size"))
+            let rows = table.rows(in: table.visibleRect)
+            guard col >= 0, rows.length > 0 else { return }
+            table.reloadData(forRowIndexes: IndexSet(integersIn: rows.location..<(rows.location + rows.length)), columnIndexes: IndexSet(integer: col))
+        }
+    }
+
+    /// Re-configure everything on screen (thumbnails / durations / badges arrived) without touching selection
+    private func refreshVisibleCells() {
+        if shownGrid {
+            for ip in collection.indexPathsForVisibleItems() where ip.item < entries.count {
+                if let item = collection.item(at: ip) as? FileTileItem { configure(item, entries[ip.item]) }
+            }
+        } else {
+            let rows = table.rows(in: table.visibleRect)
+            guard rows.length > 0 else { return }
+            table.reloadData(forRowIndexes: IndexSet(integersIn: rows.location..<(rows.location + rows.length)),
+                             columnIndexes: IndexSet(integersIn: 0..<table.numberOfColumns))
+        }
+    }
+
+    // MARK: 变化之后：只作废真正变了的缓存
+
+    /// Something changed under spec: `dirs` gained / lost items, `subtrees` were moved, renamed or deleted.
+    /// Marks exactly the folder sizes that are now wrong as outdated (moved / deleted ones are dropped), drops the
+    /// affected listings (never everything) and refreshes the view. A walk already running is left to finish: the
+    /// store sees the change happened after it started and keeps its numbers marked outdated, so the next plan
+    /// walks just what changed.
+    private func didMutate(spec: String, dirs: [String], subtrees: [String] = []) {
+        FolderSizeStore.shared.invalidate(spec: spec, dirs: dirs, subtrees: subtrees)
+        func under(_ p: String) -> Bool { subtrees.contains { !$0.isEmpty && (p == $0 || p.hasPrefix($0 + "/")) } }
+        let prefix = spec + ":"
+        for k in Array(cache.keys) where k.hasPrefix(prefix) {
+            let p = String(k.dropFirst(prefix.count))
+            if dirs.contains(p) || under(p) { cache[k] = nil; metaCache[k] = nil }
+        }
+        for k in Array(knownIDs.keys) where k.hasPrefix(prefix) && under(String(k.dropFirst(prefix.count))) { knownIDs[k] = nil }
+        noRecordAfterWalk = [:]
+        if spec == root?.spec { reload() }
+    }
+
+    /// Uploads (and cloud-to-cloud copies) that finished since last time: their destination folders and everything
+    /// above them are now outdated. Observed through engine.uiChange; QueueEngine needs no hooks for this.
+    private func absorbFinishedUploads() {
+        let store = FolderSizeStore.shared
+        let mark = store.uploadWatermark ?? .distantPast
+        var newest = mark
+        var touched: [(spec: String, path: String)] = []
+        for j in engine.jobs + engine.history where (j.direction == .upload || j.direction == .remote) && j.status.isFinal {
+            guard let done = j.finishedAt, done > mark, let (spec, p) = BrowseFormat.splitFs(j.destFs) else { continue }
+            // `before: done`: a walk that started after the upload finished already counts it
+            store.invalidate(spec: spec, dirs: [p], before: done)
+            touched.append((spec, p))
+            newest = max(newest, done)
+        }
+        guard newest > mark else { return }
+        store.setUploadWatermark(newest)
+        noRecordAfterWalk = [:]
+        var reloadCurrent = false
+        for t in touched {
+            let prefix = t.spec + ":"
+            for k in Array(cache.keys) where k.hasPrefix(prefix) {
+                let kp = String(k.dropFirst(prefix.count))
+                if kp == t.path || kp == FolderWalkMath.parent(t.path) || kp.hasPrefix(t.path + "/") { cache[k] = nil; metaCache[k] = nil }
+            }
+            if t.spec == root?.spec && (FolderWalkMath.isAncestorOrSelf(path, of: t.path) || FolderWalkMath.isAncestorOrSelf(t.path, of: path)) {
+                reloadCurrent = true
+            }
+        }
+        if reloadCurrent { reload() } else { refreshVisibleSizes(); updateSizeStatus() }
+    }
+
+    private func engineTick() {
+        FolderSizer.shared.pump()   // a transfer starting / ending pauses / resumes automatic walks
+        absorbFinishedUploads()
+        if currentSidebarSignature() != sidebarSignature {
+            rebuildSources()
+            // The engine came up after this page did: open the first cloud now instead of saying "not connected"
+            if root == nil, let first = firstRoot() { go(first, path: pendingStartPath, record: false); pendingStartPath = "" }
+        } else if Date().timeIntervalSince(lastAgeRefresh) > 30 {
+            refreshRecentAges()
+        }
+        applyPendingReveal()
+        let busy = FolderSizer.shared.transferring
+        if busy != lastTransferring {
+            lastTransferring = busy
+            refreshVisibleSizes()   // spinners ↔ "after the transfer"
+        }
+        updateSizeStatus()
+    }
+
+    // MARK: 排序 / 显示
+
     private func applyFilterSort() {
         let q = searchField.stringValue.trimmingCharacters(in: .whitespaces).lowercased()
         var list = q.isEmpty ? allEntries : allEntries.filter { $0.name.lowercased().contains(q) }
+        var folderBytes: [String: Int64] = [:]
+        if sortKey == "size" { for e in list where e.isDir { folderBytes[e.path] = sizeRecord(e)?.bytes ?? -1 } }
+        let key = sortKey
+        func less(_ a: RemoteEntry, _ b: RemoteEntry) -> Bool {
+            let byName = a.name.localizedStandardCompare(b.name) == .orderedAscending
+            switch key {
+            case "size":
+                let sa = a.isDir ? folderBytes[a.path] ?? -1 : a.size, sb = b.isDir ? folderBytes[b.path] ?? -1 : b.size
+                return sa == sb ? byName : sa < sb
+            case "date":
+                let da = a.modTime ?? .distantPast, db = b.modTime ?? .distantPast
+                return da == db ? byName : da < db
+            case "kind": return a.ext == b.ext ? byName : a.ext < b.ext
+            default: return byName
+            }
+        }
         let asc = sortAsc
         list.sort { a, b in
             if a.isDir != b.isDir { return a.isDir }
-            let r: Bool
-            switch sortKey {
-            case "size": r = a.size == b.size ? a.name.localizedStandardCompare(b.name) == .orderedAscending : a.size < b.size
-            case "date": r = (a.modTime ?? .distantPast) < (b.modTime ?? .distantPast)
-            case "kind": r = a.ext == b.ext ? a.name.localizedStandardCompare(b.name) == .orderedAscending : a.ext < b.ext
-            default: r = a.name.localizedStandardCompare(b.name) == .orderedAscending
-            }
-            return asc ? r : !r
+            return asc ? less(a, b) : less(b, a)
         }
+        setEntries(list)
+    }
+
+    private func stableID(_ e: RemoteEntry) -> String { e.fileID ?? e.path }
+    private func matches(_ e: RemoteEntry, _ ids: Set<String>) -> Bool {
+        ids.contains(e.path) || (e.fileID.map { ids.contains($0) } ?? false)
+    }
+
+    /// Every change of what's listed goes through here: the selection follows the items (stable ID), not the row
+    /// numbers, so streaming sizes re-sorting the list never moves the selection to another file.
+    private func setEntries(_ list: [RemoteEntry]) {
+        let key = cacheKey
+        var ids = Set(selected().map(stableID))
+        var restoreY: CGFloat? = nil
+        var revealSelection = false
+        if let pr = pendingRestore, pr.key == key, pageState == .loaded {
+            ids = Set(pr.selection); restoreY = pr.scrollY
+            revealSelection = pr.scrollY == nil && !pr.selection.isEmpty
+            pendingRestore = nil
+        }
+        let folderChanged = key != shownKey
+        shownKey = key
+        if folderChanged && restoreY == nil && !revealSelection { ids = [] }
         entries = list
         reloadViews()
+        let rows = entries.indices.filter { matches(entries[$0], ids) }
+        applySelection(rows)
+        if let y = restoreY { setScrollY(y) }
+        else if revealSelection, let f = rows.first { scrollTo(f) }
+        else if folderChanged { scrollToTop() }
+        updateStatus()
     }
 
     private func reloadViews() {
-        if gridMode { collection.reloadData() } else { table.reloadData() }
+        if shownGrid { collection.reloadData() } else { table.reloadData() }
+        updateEmptyState()
         updateStatus()
-        if entries.isEmpty && root != nil && !spinner.isHidden == false {
-            emptyTitle.stringValue = searchField.stringValue.isEmpty ? L("这个文件夹是空的", "This folder is empty") : L("没有匹配的文件", "No matches")
-            emptySub.stringValue = searchField.stringValue.isEmpty ? L("把文件或文件夹从访达拖进来就能上传到这里", "Drag files or folders here from Finder to upload them") : ""
-        }
-        emptyView.isHidden = !entries.isEmpty || root == nil && false
-        if root == nil { emptyView.isHidden = false }
     }
 
-    private func showEmpty() {
-        entries = []; allEntries = []
-        emptyTitle.stringValue = L("还没有连接网盘", "No cloud connected yet")
-        emptySub.stringValue = L("先到「我的网盘」连接 Google Drive，或者在左下角打开一个分享链接", "Connect Google Drive under Remotes, or open a shared link (bottom left)")
+    private func applySelection(_ rows: [Int]) {
+        applyingSelection = true
+        if shownGrid { collection.selectionIndexPaths = Set(rows.map { IndexPath(item: $0, section: 0) }) }
+        else { table.selectRowIndexes(IndexSet(rows), byExtendingSelection: false) }
+        applyingSelection = false
+    }
+
+    private var activeScroll: NSScrollView { shownGrid ? gridScroll : listScroll }
+    private func scrollY() -> CGFloat { activeScroll.contentView.bounds.origin.y }
+    private func setScrollY(_ y: CGFloat) {
+        let sv = activeScroll
+        sv.layoutSubtreeIfNeeded()
+        guard let doc = sv.documentView else { return }
+        let top = -sv.contentView.contentInsets.top
+        let maxY = max(top, doc.frame.height - sv.contentView.bounds.height)
+        sv.contentView.scroll(to: NSPoint(x: 0, y: min(max(top, y), maxY)))
+        sv.reflectScrolledClipView(sv.contentView)
+    }
+    private func scrollTo(_ row: Int) {
+        guard row < entries.count else { return }
+        if shownGrid {
+            gridScroll.layoutSubtreeIfNeeded()
+            collection.scrollToItems(at: [IndexPath(item: row, section: 0)], scrollPosition: .nearestHorizontalEdge)
+        } else { table.scrollRowToVisible(row) }
+    }
+    private func scrollToTop() {
+        if shownGrid { collection.scroll(.zero) } else if !entries.isEmpty { table.scrollRowToVisible(0) }
+    }
+
+    private var searching: Bool { !searchField.stringValue.trimmingCharacters(in: .whitespaces).isEmpty }
+    private var folderName: String { path.isEmpty ? (root?.title ?? "") : (path as NSString).lastPathComponent }
+
+    /// Loading, empty, failed and not-connected states (with what to do next)
+    private func updateEmptyState() {
+        emptyButtons.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        var icon = "tray", title = "", sub = "", busy = false
+        switch pageState {
+        case .noRemote:
+            icon = "icloud.slash"
+            title = L("还没有连接网盘", "No cloud connected yet")
+            sub = L("连接 Google Drive 之后，就能在这里像访达一样浏览、预览和整理网盘里的文件，或者在左下角打开一个分享链接。",
+                    "Connect Google Drive to browse, preview and organise your files here, just like in Finder, or open a shared link (bottom left).")
+            emptyButtons.addArrangedSubview(CFButton(L("设置 Google Drive…", "Set Up Google Drive…"), style: .primary, size: .small, symbol: "arrow.right") {
+                NotificationCenter.default.post(name: .cfShowOnboarding, object: nil)
+            })
+        case .loading:
+            busy = true
+            title = L("正在读取「\(folderName)」…", "Loading “\(folderName)”…")
+            if let s = loadingSince, Date().timeIntervalSince(s) > 3 {
+                sub = L("这个文件夹东西很多，还在读取…", "Large folder, still loading…")
+            }
+        case .failed(let msg):
+            icon = "exclamationmark.triangle"
+            title = L("读取失败", "Couldn't load this folder")
+            sub = (msg.isEmpty ? "" : msg + "\n") + L("可能没有权限，或者网络有问题。", "You may not have access, or the network is down.")
+            emptyButtons.addArrangedSubview(CFButton(L("重试", "Retry"), style: .secondary, size: .small, symbol: "arrow.clockwise") { [weak self] in
+                self?.retryLoad()
+            })
+            if engine.authProblem != nil {
+                emptyButtons.addArrangedSubview(CFButton(L("重新连接", "Reconnect"), style: .primary, size: .small) { [weak self] in
+                    self?.rootSplit?.reconnectBestWay()
+                })
+            }
+        case .loaded:
+            if !entries.isEmpty {
+                emptyView.isHidden = true
+                emptySpinner.stopAnimation(nil)
+                return
+            }
+            if searching {
+                icon = "magnifyingglass"
+                title = L("没有匹配的文件", "No matches")
+                sub = L("搜索只查当前文件夹。", "Search looks in this folder only.")
+            } else {
+                title = L("这个文件夹是空的", "This folder is empty")
+                sub = root?.kind == .sharedWithMe && path.isEmpty ? ""
+                    : L("把文件或文件夹从访达拖进来就能上传到这里", "Drag files or folders here from Finder to upload them")
+            }
+        }
+        let spin = busy && !reduceMotion
+        emptyIcon.image = NSImage(systemSymbolName: busy ? "hourglass" : icon, accessibilityDescription: nil)
+        emptyIcon.isHidden = spin
+        if spin { emptySpinner.startAnimation(nil) } else { emptySpinner.stopAnimation(nil) }
+        emptyTitle.stringValue = title
+        emptySub.stringValue = sub
+        emptySub.isHidden = sub.isEmpty
+        emptyButtons.isHidden = emptyButtons.arrangedSubviews.isEmpty
         emptyView.isHidden = false
-        reloadViews()
     }
 
     private func updateStatus() {
         let sel = selected()
+        guard pageState == .loaded else { statusLabel.stringValue = ""; shareBtn.isEnabled = false; return }
         let dirs = entries.filter(\.isDir).count, files = entries.count - dirs
         var s = L("\(entries.count) 项（\(dirs) 个文件夹，\(files) 个文件）", "\(entries.count) items (\(dirs) folders, \(files) files)")
         if !sel.isEmpty {
-            let bytes = sel.filter { !$0.isDir }.reduce(Int64(0)) { $0 + $1.size }
-            s = L("已选 \(sel.count) 项", "\(sel.count) selected") + (bytes > 0 ? " · " + Format.bytes(bytes) : "") + "  /  " + s
+            var bytes: Int64 = 0, unknown = false
+            for e in sel {
+                if e.isDir { if let rec = sizeRecord(e) { bytes += rec.bytes } else { unknown = true } }
+                else if e.size > 0 { bytes += e.size }
+            }
+            let b = bytes > 0 ? " · " + (unknown ? "≥ " : "") + Format.bytes(bytes) : ""
+            s = L("已选 \(sel.count) 项", "\(sel.count) selected") + b + "  /  " + s
         }
         statusLabel.stringValue = s
-        let isDrive = root.flatMap { engine.remote(named: $0.remote) }?.isDrive ?? false
-        shareBtn.isEnabled = isDrive && sel.count <= 1
+        statusLabel.toolTip = s
+        statusLabel.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(sel.isEmpty ? 450 : 600), for: .horizontal)
+        shareBtn.isEnabled = (root.map(isDrive) ?? false) && sel.count <= 1
+    }
+
+    private func isBackupDest(_ e: RemoteEntry) -> Bool {
+        guard e.isDir, let r = root, r.kind == .remote, engine.defaultDestRemote == r.remote else { return false }
+        return e.path == engine.defaultDestPath.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
     }
 
     // MARK: 网格数据源
@@ -758,15 +1710,20 @@ final class BrowseVC: NSViewController, Refreshable, NSCollectionViewDataSource,
     func collectionView(_ cv: NSCollectionView, itemForRepresentedObjectAt ip: IndexPath) -> NSCollectionViewItem {
         let item = cv.makeItem(withIdentifier: NSUserInterfaceItemIdentifier("tile"), for: ip) as! FileTileItem
         guard ip.item < entries.count else { return item }
-        let e = entries[ip.item]
+        configure(item, entries[ip.item])
+        return item
+    }
+
+    private func configure(_ item: FileTileItem, _ e: RemoteEntry) {
         item.path = e.path
         let t = item.tile
         t.nameLabel.stringValue = e.name
         t.nameLabel.toolTip = e.name
         let m = e.fileID.flatMap { meta[$0] }
-        t.detailLabel.stringValue = e.isDir ? (e.sizeComputed ? Format.bytes(e.size) : "") : Format.bytes(e.size)
+        applySize(t, e)
         t.setDuration(e.isVideo ? m?.durationMs : nil)
         t.setShared((m?.shared ?? false) && root?.kind == .remote)
+        t.setDestination(isBackupDest(e))
         if let img = ThumbnailStore.shared.cached(thumbKey(e)) {
             t.imageView.image = img; t.hasThumbnail = true
         } else {
@@ -774,7 +1731,13 @@ final class BrowseVC: NSViewController, Refreshable, NSCollectionViewDataSource,
             loadThumb(for: e, item: item)
         }
         t.needsLayout = true
-        return item
+    }
+
+    private func applySize(_ t: FileTileView, _ e: RemoteEntry) {
+        let s = sizeShown(e)
+        // Tiles stay quiet for folders nobody sized yet (the list view shows "—")
+        t.setSize(s.unknown ? "" : s.text, sizing: s.sizing, dim: s.dim, reduceMotion: reduceMotion)
+        t.detailLabel.toolTip = s.tip
     }
 
     private func thumbPx() -> Int { tileWidth > 160 ? 640 : 400 }
@@ -805,7 +1768,7 @@ final class BrowseVC: NSViewController, Refreshable, NSCollectionViewDataSource,
             guard let img else { return }
             if let item, item.path == e.path {
                 item.tile.imageView.image = img; item.tile.hasThumbnail = true; item.tile.needsLayout = true
-            } else if !self.gridMode, let row = self.entries.firstIndex(where: { $0.path == e.path }) {
+            } else if !self.shownGrid, let row = self.entries.firstIndex(where: { $0.path == e.path }) {
                 self.table.reloadData(forRowIndexes: IndexSet(integer: row), columnIndexes: IndexSet(integer: 0))
             }
         }
@@ -817,8 +1780,13 @@ final class BrowseVC: NSViewController, Refreshable, NSCollectionViewDataSource,
         }
     }
 
-    func collectionView(_ cv: NSCollectionView, didSelectItemsAt ips: Set<IndexPath>) { updateStatus(); PreviewController.shared.follow(selectedFirst()) }
+    func collectionView(_ cv: NSCollectionView, didSelectItemsAt ips: Set<IndexPath>) { selectionChanged() }
     func collectionView(_ cv: NSCollectionView, didDeselectItemsAt ips: Set<IndexPath>) { updateStatus() }
+
+    private func selectionChanged() {
+        updateStatus()
+        if !applyingSelection { PreviewController.shared.follow(selectedFirst()) }
+    }
 
     // 拖出：每个项目一个「文件承诺」（拖到访达 = 下载），同时带 App 内移动用的数据
     func collectionView(_ cv: NSCollectionView, canDragItemsAt ips: Set<IndexPath>, with event: NSEvent) -> Bool { true }
@@ -828,20 +1796,24 @@ final class BrowseVC: NSViewController, Refreshable, NSCollectionViewDataSource,
 
     func collectionView(_ cv: NSCollectionView, validateDrop info: NSDraggingInfo, proposedIndexPath ip: AutoreleasingUnsafeMutablePointer<NSIndexPath>,
                         dropOperation op: UnsafeMutablePointer<NSCollectionView.DropOperation>) -> NSDragOperation {
+        guard let r = root else { return [] }
         let idx = ip.pointee.item
-        if op.pointee == .on, idx < entries.count, entries[idx].isDir, !isDraggingSelf(info, onto: entries[idx]) {
-            return isRemoteDrag(info) ? .move : .copy
+        if op.pointee == .on, idx < entries.count, entries[idx].isDir {
+            let o = dropOperation(info, root: r, dir: entries[idx].path)
+            if !o.isEmpty { armItemSpring(entries[idx]); return o }
         }
+        cancelItemSpring()
         // 其他位置 = 放到当前文件夹
         op.pointee = .before
-        if isRemoteDrag(info) && dragSpec(info) == root?.spec && dragParents(info) == [path] { return [] }
-        return isRemoteDrag(info) ? .move : .copy
+        return dropOperation(info, root: r, dir: path)
     }
 
     func collectionView(_ cv: NSCollectionView, acceptDrop info: NSDraggingInfo, indexPath ip: IndexPath,
                         dropOperation op: NSCollectionView.DropOperation) -> Bool {
+        cancelItemSpring()
+        guard let r = root else { return false }
         let target = (op == .on && ip.item < entries.count && entries[ip.item].isDir) ? entries[ip.item].path : path
-        return handleDrop(info, intoDir: target)
+        return handleDrop(info, root: r, dir: target)
     }
 
     // MARK: 列表数据源
@@ -856,32 +1828,41 @@ final class BrowseVC: NSViewController, Refreshable, NSCollectionViewDataSource,
                 let c = BrowseNameCell(); c.identifier = NSUserInterfaceItemIdentifier("nameCell"); return c
             }()
             cell.label.stringValue = e.name
+            cell.setDestination(isBackupDest(e))
             if let img = ThumbnailStore.shared.cached(thumbKey(e)) { cell.icon.image = img }
             else { cell.icon.image = FileIcons.icon(for: e); loadThumb(for: e, item: nil) }
             return cell
         }
-        let l = (tv.makeView(withIdentifier: NSUserInterfaceItemIdentifier(id), owner: self) as? NSTextField) ?? {
-            let t = NSTextField(labelWithString: ""); t.identifier = NSUserInterfaceItemIdentifier(id)
-            t.lineBreakMode = .byTruncatingTail; return t
+        if id == "size" {
+            let cell = (tv.makeView(withIdentifier: NSUserInterfaceItemIdentifier("sizeCell"), owner: self) as? BrowseSizeCell) ?? {
+                let c = BrowseSizeCell(); c.identifier = NSUserInterfaceItemIdentifier("sizeCell"); return c
+            }()
+            let s = sizeShown(e)
+            cell.set(s.text, sizing: s.sizing, dim: s.dim || s.unknown, reduceMotion: reduceMotion)
+            cell.toolTip = s.tip
+            return cell
+        }
+        let cell = (tv.makeView(withIdentifier: NSUserInterfaceItemIdentifier(id), owner: self) as? BrowseTextCell) ?? {
+            let c = BrowseTextCell(); c.identifier = NSUserInterfaceItemIdentifier(id); return c
         }()
+        let l = cell.label
         l.textColor = .secondaryLabelColor
         switch id {
-        case "size": l.stringValue = e.isDir ? (e.sizeComputed ? Format.bytes(e.size) : "—") : Format.bytes(e.size); l.font = Typo.number(12); l.alignment = .right
         case "kind":
             var k = FileIcons.kind(e)
             if e.isVideo, let ms = e.fileID.flatMap({ meta[$0]?.durationMs }) { k += " · " + Format.timecode(Double(ms) / 1000) }
             l.stringValue = k; l.font = .systemFont(ofSize: 12); l.alignment = .left
         default: l.stringValue = Format.dateShort(e.modTime); l.font = Typo.number(12); l.alignment = .left
         }
-        return l
+        return cell
     }
 
-    func tableViewSelectionDidChange(_ n: Notification) { updateStatus(); PreviewController.shared.follow(selectedFirst()) }
+    func tableViewSelectionDidChange(_ n: Notification) { selectionChanged() }
 
     func tableView(_ tv: NSTableView, sortDescriptorsDidChange old: [NSSortDescriptor]) {
         guard let d = tv.sortDescriptors.first, let k = d.key else { return }
         sortKey = k; sortAsc = d.ascending
-        UserDefaults.standard.set(k, forKey: "cf.browseSort")
+        Prefs.set(k, forKey: "cf.browseSort")
         applyFilterSort()
     }
 
@@ -891,17 +1872,21 @@ final class BrowseVC: NSViewController, Refreshable, NSCollectionViewDataSource,
 
     func tableView(_ tv: NSTableView, validateDrop info: NSDraggingInfo, proposedRow row: Int,
                    proposedDropOperation op: NSTableView.DropOperation) -> NSDragOperation {
-        if op == .on, row < entries.count, entries[row].isDir, !isDraggingSelf(info, onto: entries[row]) {
-            return isRemoteDrag(info) ? .move : .copy
+        guard let r = root else { return [] }
+        if op == .on, row < entries.count, entries[row].isDir {
+            let o = dropOperation(info, root: r, dir: entries[row].path)
+            if !o.isEmpty { armItemSpring(entries[row]); return o }
         }
+        cancelItemSpring()
         tv.setDropRow(-1, dropOperation: .on)
-        if isRemoteDrag(info) && dragSpec(info) == root?.spec && dragParents(info) == [path] { return [] }
-        return isRemoteDrag(info) ? .move : .copy
+        return dropOperation(info, root: r, dir: path)
     }
 
     func tableView(_ tv: NSTableView, acceptDrop info: NSDraggingInfo, row: Int, dropOperation op: NSTableView.DropOperation) -> Bool {
+        cancelItemSpring()
+        guard let r = root else { return false }
         let target = (row >= 0 && row < entries.count && entries[row].isDir) ? entries[row].path : path
-        return handleDrop(info, intoDir: target)
+        return handleDrop(info, root: r, dir: target)
     }
 
     // MARK: 拖放
@@ -922,41 +1907,62 @@ final class BrowseVC: NSViewController, Refreshable, NSCollectionViewDataSource,
             pi.data(forType: .cfRemoteItem).flatMap { try? JSONDecoder().decode(DragItem.self, from: $0) }
         }
     }
-    private func isRemoteDrag(_ info: NSDraggingInfo) -> Bool { !dragItems(info).isEmpty }
-    private func dragSpec(_ info: NSDraggingInfo) -> String? { dragItems(info).first?.spec }
-    private func dragParents(_ info: NSDraggingInfo) -> Set<String> { Set(dragItems(info).map { ($0.path as NSString).deletingLastPathComponent }) }
-    private func isDraggingSelf(_ info: NSDraggingInfo, onto e: RemoteEntry) -> Bool {
-        dragItems(info).contains { $0.spec == root?.spec && ($0.path == e.path || e.path.hasPrefix($0.path + "/")) }
+    private func hasFileURLs(_ info: NSDraggingInfo) -> Bool {
+        info.draggingPasteboard.canReadObject(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true])
     }
 
-    private func handleDrop(_ info: NSDraggingInfo, intoDir dir: String) -> Bool {
-        guard let r = root else { return false }
+    /// What dropping here would do: .move (items from the cloud), .copy (upload from Finder) or nothing
+    private func dropOperation(_ info: NSDraggingInfo, root r: BrowseRoot, dir: String) -> NSDragOperation {
+        if r.kind == .sharedWithMe && dir.isEmpty { return [] }     // "Shared with me" itself isn't a folder
         let items = dragItems(info)
-        if !items.isEmpty {
+        if items.isEmpty { return hasFileURLs(info) ? .copy : [] }
+        if items.allSatisfy({ $0.spec == r.spec && FolderWalkMath.parent($0.path) == dir }) { return [] }   // already there
+        if items.contains(where: { $0.spec == r.spec && $0.isDir && FolderWalkMath.isAncestorOrSelf($0.path, of: dir) }) { return [] }
+        return .move
+    }
+
+    private func handleDrop(_ info: NSDraggingInfo, root r: BrowseRoot, dir: String) -> Bool {
+        guard !dropOperation(info, root: r, dir: dir).isEmpty else { return false }
+        let items = dragItems(info)
+        let where_ = dir.isEmpty ? r.title : (dir as NSString).lastPathComponent
+        if let fromSpec = items.first?.spec {
             // App 内拖动 = 移动（可以跨「我的网盘」和共享文件夹）
-            guard let fromSpec = items.first?.spec else { return false }
-            let entries = items.map { RemoteEntry(name: $0.name, path: $0.path, size: $0.size, isDir: $0.isDir, modTime: nil) }
-            setInfo(L("正在移动 \(entries.count) 项…", "Moving \(entries.count) item(s)…"))
+            let moving = items.filter { $0.spec == fromSpec }.map { RemoteEntry(name: $0.name, path: $0.path, size: $0.size, isDir: $0.isDir, modTime: nil) }
+            setInfo(L("正在移动 \(moving.count) 项到「\(where_)」…", "Moving \(moving.count) item(s) to “\(where_)”…"))
             spinner.startAnimation(nil)
             Task { [weak self] in
                 guard let self else { return }
-                let failed = await self.engine.moveEntries(fromSpec: fromSpec, entries, toSpec: r.spec, toDir: dir)
-                self.cache.removeAll()
-                self.reload(force: true)
-                self.setInfo(failed == 0 ? L("已移动 \(entries.count) 项", "Moved \(entries.count) item(s)")
-                                         : L("\(failed) 项移动失败（详见运行日志）", "\(failed) move(s) failed (see Logs)"))
+                let failed = await self.engine.moveEntries(fromSpec: fromSpec, moving, toSpec: r.spec, toDir: dir)
+                self.spinner.stopAnimation(nil)
+                self.didMutate(spec: fromSpec, dirs: Array(Set(moving.map { FolderWalkMath.parent($0.path) })),
+                               subtrees: moving.map(\.path))
+                self.didMutate(spec: r.spec, dirs: [dir])
+                if failed == 0 { self.setInfo(L("已移动 \(moving.count) 项到「\(where_)」", "Moved \(moving.count) item(s) to “\(where_)”")) }
+                else { self.setWarning(L("\(failed) 项移动失败（详见运行日志）", "\(failed) move(s) failed (see Logs)")) }
             }
             return true
         }
         // 从访达拖进来 = 上传到这个文件夹
         let urls = (info.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]) ?? []
         guard !urls.isEmpty else { return false }
-        engine.addUploadJobs(sources: urls, destRemote: r.spec, destPath: dir)
-        setInfo(L("已加入 \(urls.count) 个上传任务 → ", "Queued \(urls.count) upload(s) → ") + (dir.isEmpty ? r.title : dir))
+        let rest = r.kind == .remote ? engine.sendCardsToSheet(urls, remote: r.remote, root: dir) : urls   // cards: name the shoot first
+        guard !rest.isEmpty else { return true }
+        engine.addUploadJobs(sources: rest, destRemote: r.spec, destPath: dir)
+        setInfo(L("已加入 \(rest.count) 个上传任务 → ", "Queued \(rest.count) upload(s) → ") + where_)
         return true
     }
 
-    private func setInfo(_ s: String) { infoBanner.stringValue = s; infoBanner.textColor = Theme.accent }
+    /// Spring-loading on folders inside the grid / list: hold a drag over a folder to open it
+    private func armItemSpring(_ e: RemoteEntry) {
+        guard springPath != e.path else { return }
+        itemSpring.cancel()
+        springPath = e.path
+        itemSpring.arm { [weak self] in self?.springPath = nil; self?.enter(e) }
+    }
+    private func cancelItemSpring() { itemSpring.cancel(); springPath = nil }
+
+    private func setInfo(_ s: String) { infoBanner.stringValue = s; infoBanner.textColor = Theme.accent; infoBanner.toolTip = s }
+    private func setWarning(_ s: String) { infoBanner.stringValue = s; infoBanner.textColor = .systemOrange; infoBanner.toolTip = s }
 
     // NSFilePromiseProviderDelegate：在主线程处理（operationQueue 返回 main）
     nonisolated func operationQueue(for filePromiseProvider: NSFilePromiseProvider) -> OperationQueue { .main }
@@ -992,7 +1998,7 @@ final class BrowseVC: NSViewController, Refreshable, NSCollectionViewDataSource,
     // MARK: 选择 / 打开 / 预览
 
     private func selected() -> [RemoteEntry] {
-        if gridMode { return collection.selectionIndexPaths.map(\.item).sorted().compactMap { $0 < entries.count ? entries[$0] : nil } }
+        if shownGrid { return collection.selectionIndexPaths.map(\.item).sorted().compactMap { $0 < entries.count ? entries[$0] : nil } }
         return table.selectedRowIndexes.compactMap { $0 < entries.count ? entries[$0] : nil }
     }
     private func selectedFirst() -> RemoteEntry? { selected().first }
@@ -1009,6 +2015,7 @@ final class BrowseVC: NSViewController, Refreshable, NSCollectionViewDataSource,
     }
     private func openItem(_ e: RemoteEntry) { if e.isDir { enter(e) } else { preview(e) } }
 
+    func testOpenPreview(_ e: RemoteEntry) { preview(e) }
     private func preview(_ e: RemoteEntry?) {
         guard let r = root else { return }
         let files = entries.filter { !$0.isDir }
@@ -1046,16 +2053,18 @@ final class BrowseVC: NSViewController, Refreshable, NSCollectionViewDataSource,
         m.removeAllItems()
         let sel = selected()
         guard !sel.isEmpty else { for it in backgroundMenu().items { m.addItem(it.copy() as! NSMenuItem) }; return }
-        let isDrive = root.flatMap { engine.remote(named: $0.remote) }?.isDrive ?? false
-        func add(_ t: String, _ s: String, _ sel: Selector, key: String = "") {
+        let drive = root.map(isDrive) ?? false
+        @discardableResult
+        func add(_ t: String, _ s: String, _ sel: Selector, key: String = "") -> NSMenuItem {
             let it = NSMenuItem(title: t, action: sel, keyEquivalent: key); it.target = self
             it.image = NSImage(systemSymbolName: s, accessibilityDescription: nil); m.addItem(it)
+            return it
         }
         if sel.count == 1, let e = sel.first {
             add(e.isDir ? L("打开", "Open") : L("快速预览", "Quick Look"), e.isDir ? "folder" : "eye", #selector(menuOpen))
         }
         add(L("下载到…", "Download to…"), "arrow.down.circle", #selector(menuDownload))
-        if isDrive && sel.count == 1 {
+        if drive && sel.count == 1 {
             add(L("共享…", "Share…"), "person.crop.circle.badge.plus", #selector(menuShare))
             add(L("拷贝链接", "Copy link"), "link", #selector(menuCopyLink))
             add(L("在 Google Drive 网页中打开", "Open in Google Drive"), "safari", #selector(menuOpenWeb))
@@ -1063,23 +2072,33 @@ final class BrowseVC: NSViewController, Refreshable, NSCollectionViewDataSource,
         m.addItem(.separator())
         if sel.count == 1 { add(L("重命名…", "Rename…"), "pencil", #selector(menuRename)) }
         if sel.contains(where: \.isDir) { add(L("计算大小", "Calculate size"), "sum", #selector(menuCalcSize)) }
+        if sel.count == 1, let e = sel.first, e.isDir, root?.kind == .remote {
+            add(L("设为备份目的地", "Use as backup destination"), "tray.and.arrow.up", #selector(menuUseAsDest)).state = isBackupDest(e) ? .on : .off
+        }
         if sel.count == 1 { add(L("简介", "Get Info"), "info.circle", #selector(menuInfo), key: "i") }
         add(L("拷贝路径", "Copy path"), "doc.on.doc", #selector(menuCopyPath))
         m.addItem(.separator())
-        add(isDrive ? L("移到 Google Drive 回收站", "Move to Drive Trash") : L("删除", "Delete"), "trash", #selector(menuDelete))
+        add(drive ? L("移到 Google Drive 回收站", "Move to Drive Trash") : L("删除", "Delete"), "trash", #selector(menuDelete))
     }
 
     private func backgroundMenu() -> NSMenu {
         let m = NSMenu()
-        func add(_ t: String, _ s: String, _ sel: Selector) {
+        @discardableResult
+        func add(_ t: String, _ s: String, _ sel: Selector) -> NSMenuItem {
             let it = NSMenuItem(title: t, action: sel, keyEquivalent: ""); it.target = self
             it.image = NSImage(systemSymbolName: s, accessibilityDescription: nil); m.addItem(it)
+            return it
         }
         add(L("新建文件夹", "New folder"), "folder.badge.plus", #selector(menuNewFolder))
         add(L("上传到这里…", "Upload here…"), "arrow.up.doc", #selector(menuUpload))
-        if root.flatMap({ engine.remote(named: $0.remote) })?.isDrive == true {
+        if let r = root, isDrive(r) {
             add(L("共享这个文件夹…", "Share this folder…"), "person.crop.circle.badge.plus", #selector(menuShareFolder))
         }
+        if let r = root, r.kind == .remote {
+            let here = engine.defaultDestRemote == r.remote && engine.defaultDestPath.trimmingCharacters(in: CharacterSet(charactersIn: "/ ")) == path
+            add(L("把这里设为备份目的地", "Use this folder as backup destination"), "tray.and.arrow.up", #selector(menuUseHereAsDest)).state = here ? .on : .off
+        }
+        add(L("计算这里的文件夹大小", "Calculate folder sizes here"), "sum", #selector(menuCalcHere))
         add(L("刷新", "Refresh"), "arrow.clockwise", #selector(menuRefresh))
         return m
     }
@@ -1093,12 +2112,28 @@ final class BrowseVC: NSViewController, Refreshable, NSCollectionViewDataSource,
         let asc = NSMenuItem(title: sortAsc ? L("升序", "Ascending") : L("降序", "Descending"), action: #selector(menuToggleAsc), keyEquivalent: "")
         asc.target = self; m.addItem(asc)
         m.addItem(.separator())
+        let auto = NSMenuItem(title: L("自动计算文件夹大小", "Calculate folder sizes automatically"), action: #selector(menuToggleAutoSize), keyEquivalent: "")
+        auto.target = self; auto.state = autoSizeOn ? .on : .off
+        auto.toolTip = L("打开文件夹时，在后台算出里面每个文件夹的大小（只读取文件列表；有传输时等传输结束再算）",
+                         "When you open a folder, work out every folder's size in the background (reads the file list only; waits while a transfer runs)")
+        m.addItem(auto)
+        m.addItem(.separator())
         for it in backgroundMenu().items { m.addItem(it.copy() as! NSMenuItem) }
         if let b = moreButton { m.popUp(positioning: nil, at: NSPoint(x: 0, y: b.bounds.height + 4), in: b) }
     }
 
-    @objc private func menuSort(_ s: NSMenuItem) { sortKey = s.representedObject as? String ?? "name"; UserDefaults.standard.set(sortKey, forKey: "cf.browseSort"); applyFilterSort() }
+    @objc private func menuSort(_ s: NSMenuItem) { sortKey = s.representedObject as? String ?? "name"; Prefs.set(sortKey, forKey: "cf.browseSort"); applyFilterSort() }
     @objc private func menuToggleAsc() { sortAsc.toggle(); applyFilterSort() }
+    @objc private func menuToggleAutoSize() {
+        let on = !autoSizeOn
+        Prefs.set(on, forKey: Self.autoSizeKey)
+        if on { if let r = root, pageState == .loaded { afterListing(r, path, allEntries) } }
+        else { FolderSizer.shared.cancel { !$0.manual } }
+        refreshVisibleSizes()
+        updateSizeStatus()
+        setInfo(on ? L("已开启：打开文件夹时自动计算大小", "On: folder sizes are worked out automatically")
+                   : L("已关闭自动计算；需要时右键 →「计算大小」", "Off: right-click → Calculate Size when you need one"))
+    }
     @objc private func menuOpen() { if let e = selectedFirst() { openItem(e) } }
     @objc private func menuDownload() { downloadSelected() }
     @objc private func menuShare() { shareSelected() }
@@ -1106,7 +2141,22 @@ final class BrowseVC: NSViewController, Refreshable, NSCollectionViewDataSource,
     @objc private func menuCopyLink() { copyLink() }
     @objc private func menuOpenWeb() { openWeb() }
     @objc private func menuRename() { renameSelected() }
-    @objc private func menuCalcSize() { for e in selected() where e.isDir { calcSize(e) } }
+    @objc private func menuCalcSize() {
+        guard let r = root else { return }
+        let dirs = selected().filter(\.isDir)
+        if dirs.count == 1, let e = dirs.first {
+            if dupPaths.contains(e.path) { setWarning(uncountableReason(e) ?? ""); return }
+            requestWalk(r, e.path, id: e.fileID, manual: true)
+            setInfo(L("正在计算「\(e.name)」的大小…", "Calculating “\(e.name)”…"))
+        } else { menuCalcHere() }
+    }
+    @objc private func menuCalcHere() {
+        guard let r = root else { return }
+        requestWalk(r, path, manual: true)
+        setInfo(L("正在计算这里每个文件夹的大小…", "Calculating every folder here…"))
+    }
+    @objc private func menuUseAsDest() { if let e = selectedFirst(), e.isDir { setBackupDest(e.path) } }
+    @objc private func menuUseHereAsDest() { setBackupDest(path) }
     @objc private func menuInfo() { getInfo() }
     @objc private func menuCopyPath() {
         let text = selected().map { "\(root?.spec ?? ""):\($0.path)" }.joined(separator: "\n")
@@ -1116,10 +2166,36 @@ final class BrowseVC: NSViewController, Refreshable, NSCollectionViewDataSource,
     @objc private func menuDelete() { deleteSelected() }
     @objc private func menuNewFolder() { newFolder() }
     @objc private func menuUpload() { uploadHere() }
-    @objc private func menuRefresh() { cache.removeAll(); reload(force: true) }
+    @objc private func menuRefresh() {
+        guard root != nil else { return }
+        // Refresh = re-read this folder, then walk its subfolders' sizes again (other folders' caches stay)
+        cache[cacheKey] = nil; metaCache[cacheKey] = nil
+        forceSizesOnListing = true
+        reload()
+    }
     @objc private func searchChanged() { applyFilterSort() }
 
     // MARK: 动作
+
+    private func setBackupDest(_ p: String) {
+        guard let r = root, r.kind == .remote else { return }
+        let old = engine.defaultDestRemote.map { "\($0):\(engine.defaultDestPath.isEmpty ? "/" : engine.defaultDestPath)" }
+        let new = "\(r.remote):\(p.isEmpty ? "/" : p)"
+        guard old != new else { return }
+        // Every future backup (including unattended overnight ones) goes here: make a mis-click impossible
+        let a = NSAlert()
+        a.messageText = L("以后的备份都传到这里？", "Send future backups here?")
+        a.informativeText = L("新的备份（包括夜里自动进行的）会传到：\n\(new)", "New backups (including unattended ones) will go to:\n\(new)")
+            + (old.map { L("\n\n现在是：\($0)", "\n\nCurrently: \($0)") } ?? "")
+            + L("\n\n已经在排队的任务不受影响。", "\n\nBackups already in the queue aren't affected.")
+        a.addButton(withTitle: L("设为备份目的地", "Use as destination")); a.addButton(withTitle: L("取消", "Cancel"))
+        guard a.runModal() == .alertFirstButtonReturn else { return }
+        engine.defaultDestRemote = r.remote
+        engine.defaultDestPath = p
+        engine.scheduleSave()
+        refreshVisibleCells()
+        setInfo(L("以后的备份会传到：", "New backups will go to: ") + "\(r.remote):\(p.isEmpty ? "/" : p)")
+    }
 
     private func downloadSelected() {
         guard let r = root else { return }
@@ -1139,23 +2215,56 @@ final class BrowseVC: NSViewController, Refreshable, NSCollectionViewDataSource,
     private func deleteSelected() {
         guard let r = root else { return }
         let sel = selected(); guard !sel.isEmpty else { return }
-        let isDrive = engine.remote(named: r.remote)?.isDrive ?? false
+        let drive = isDrive(r)
+        let text = deleteSummary(sel, drive: drive)
         let a = NSAlert()
-        a.messageText = L("删除选中的 \(sel.count) 项？", "Delete \(sel.count) item(s)?")
-        a.informativeText = isDrive
-            ? L("会移到 Google Drive 的回收站，30 天内可以在网页版 Drive 的「回收站」里恢复。", "Moves to Google Drive's Trash; recoverable on drive.google.com for 30 days.")
-            : L("会从云端删除（文件夹含全部内容），可能无法撤销。", "Deletes from the cloud (folders include all contents). May not be undoable.")
-        a.addButton(withTitle: L("删除", "Delete")); a.addButton(withTitle: L("取消", "Cancel"))
+        a.messageText = text.title
+        a.informativeText = text.body
+        a.addButton(withTitle: drive ? L("移到回收站", "Move to Trash") : L("删除", "Delete")); a.addButton(withTitle: L("取消", "Cancel"))
         a.alertStyle = .warning
         guard a.runModal() == .alertFirstButtonReturn else { return }
         spinner.startAnimation(nil)
+        let here = path
         Task { [weak self] in
             guard let self else { return }
             var failed = 0
             for e in sel { if await self.engine.deleteEntry(remote: r.spec, entry: e) == false { failed += 1 } }
-            self.cache.removeAll(); self.reload(force: true)
-            self.setInfo(failed == 0 ? L("已删除 \(sel.count) 项", "Deleted \(sel.count) item(s)") : L("\(failed) 项删除失败", "\(failed) deletion(s) failed"))
+            self.spinner.stopAnimation(nil)
+            self.didMutate(spec: r.spec, dirs: [here], subtrees: sel.map(\.path))
+            if failed == 0 { self.setInfo(L("已删除 \(sel.count) 项", "Deleted \(sel.count) item(s)")) }
+            else { self.setWarning(L("\(failed) 项删除失败", "\(failed) deletion(s) failed")) }
         }
+    }
+
+    /// What exactly goes: up to 5 names + the total size (folders: from the size cache, "at least" if unknown)
+    func deleteSummary(_ sel: [RemoteEntry], drive: Bool) -> (title: String, body: String) {
+        var names = sel.prefix(5).map { "· " + $0.name + ($0.isDir ? "/" : "") }
+        if sel.count > 5 { names.append(L("……还有 \(sel.count - 5) 项", "…and \(sel.count - 5) more")) }
+        var bytes: Int64 = 0, unknown = false, oldest: Date?, approx = false
+        for e in sel {
+            if e.isDir {
+                guard let rec = sizeRecord(e) else { unknown = true; continue }
+                bytes += rec.bytes
+                // A cached number that's old or known to be out of date is only "about"
+                if !FolderSizeStore.isFresh(rec) || Date().timeIntervalSince(rec.computedAt) > 600 {
+                    approx = true; oldest = min(oldest ?? rec.computedAt, rec.computedAt)
+                }
+            } else if e.size > 0 { bytes += e.size }
+        }
+        let asOf = oldest.map { L("（文件夹大小是\(FolderWalkMath.age($0))算的）", " (folder sizes as of \(FolderWalkMath.age($0)))") } ?? ""
+        let total: String
+        if unknown {
+            total = L("合计至少 \(Format.bytes(bytes))（有文件夹还没算大小）", "At least \(Format.bytes(bytes)) in total (some folder sizes unknown)")
+        } else if approx {
+            total = L("合计约 \(Format.bytes(bytes))", "About \(Format.bytes(bytes)) in total") + asOf
+        } else {
+            total = L("合计 \(Format.bytes(bytes))", "\(Format.bytes(bytes)) in total")
+        }
+        let title = sel.count == 1 ? L("删除「\(sel[0].name)」？", "Delete “\(sel[0].name)”?") : L("删除选中的 \(sel.count) 项？", "Delete \(sel.count) items?")
+        let body = names.joined(separator: "\n") + "\n\n" + total + "\n\n" + (drive
+            ? L("会移到 Google Drive 的回收站，30 天内可以在网页版 Drive 的「回收站」里恢复。", "Moves to Google Drive's Trash; recoverable on drive.google.com for 30 days.")
+            : L("会从云端删除（文件夹含全部内容），可能无法撤销。", "Deletes from the cloud (folders include all contents). May not be undoable."))
+        return (title, body)
     }
 
     private func renameSelected() {
@@ -1169,16 +2278,21 @@ final class BrowseVC: NSViewController, Refreshable, NSCollectionViewDataSource,
         guard a.runModal() == .alertFirstButtonReturn else { return }
         let name = field.stringValue.trimmingCharacters(in: .whitespaces)
         guard !name.isEmpty, name != e.name, !name.contains("/") else { return }
+        let here = path
+        let newPath = here.isEmpty ? name : here + "/" + name
         Task { [weak self] in
             guard let self else { return }
             let ok = await self.engine.renameEntry(spec: r.spec, e, to: name)
-            self.cache.removeAll(); self.reload(force: true)
-            self.setInfo(ok ? L("已重命名为「\(name)」", "Renamed to “\(name)”") : L("重命名失败", "Rename failed"))
+            // Keep the renamed item selected (its path changed; on Drive its ID didn't)
+            if ok, self.cacheKey == r.spec + ":" + here { self.pendingRestore = (self.cacheKey, [newPath] + (e.fileID.map { [$0] } ?? []), nil) }
+            self.didMutate(spec: r.spec, dirs: [here], subtrees: [e.path])
+            if ok { self.setInfo(L("已重命名为「\(name)」", "Renamed to “\(name)”")) } else { self.setWarning(L("重命名失败", "Rename failed")) }
         }
     }
 
     private func newFolder() {
         guard let r = root else { return }
+        if r.kind == .sharedWithMe && path.isEmpty { setWarning(L("「与我共享」里不能直接新建文件夹", "You can't create folders directly in Shared with me")); return }
         let a = NSAlert()
         a.messageText = L("新建文件夹", "New folder")
         let field = NSTextField(string: L("未命名文件夹", "untitled folder")); field.frame = NSRect(x: 0, y: 0, width: 260, height: 24)
@@ -1186,12 +2300,21 @@ final class BrowseVC: NSViewController, Refreshable, NSCollectionViewDataSource,
         a.addButton(withTitle: L("创建", "Create")); a.addButton(withTitle: L("取消", "Cancel"))
         a.window.initialFirstResponder = field
         guard a.runModal() == .alertFirstButtonReturn else { return }
-        let name = field.stringValue.trimmingCharacters(in: .whitespaces); guard !name.isEmpty else { return }
-        let newPath = path.isEmpty ? name : "\(path)/\(name)"
-        Task { [weak self] in
-            _ = await self?.engine.makeFolder(remote: r.spec, path: newPath)
-            self?.cache.removeAll(); self?.reload(force: true)
-        }
+        let name = field.stringValue.trimmingCharacters(in: .whitespaces); guard !name.isEmpty, !name.contains("/") else { return }
+        Task { [weak self] in _ = await self?.createFolder(name) }
+    }
+
+    /// mkdir + targeted invalidation; the new folder ends up selected
+    @discardableResult
+    func createFolder(_ name: String) async -> Bool {
+        guard let r = root else { return false }
+        let here = path
+        let newPath = here.isEmpty ? name : "\(here)/\(name)"
+        let ok = await engine.makeFolder(remote: r.spec, path: newPath)
+        if ok, cacheKey == r.spec + ":" + here { pendingRestore = (cacheKey, [newPath], nil) }
+        didMutate(spec: r.spec, dirs: [here])
+        if !ok { setWarning(L("新建文件夹失败", "Couldn't create the folder")) }
+        return ok
     }
 
     private func uploadHere() {
@@ -1200,28 +2323,19 @@ final class BrowseVC: NSViewController, Refreshable, NSCollectionViewDataSource,
         panel.canChooseDirectories = true; panel.canChooseFiles = true; panel.allowsMultipleSelection = true
         panel.prompt = L("上传到这里", "Upload here")
         guard panel.runModal() == .OK, !panel.urls.isEmpty else { return }
-        engine.addUploadJobs(sources: panel.urls, destRemote: r.spec, destPath: path)
-        setInfo(L("已加入 \(panel.urls.count) 个上传任务", "Queued \(panel.urls.count) upload(s)"))
-    }
-
-    private func calcSize(_ e: RemoteEntry) {
-        guard let r = root else { return }
-        setInfo(L("正在计算「\(e.name)」大小…", "Calculating “\(e.name)”…"))
-        Task { [weak self] in
-            guard let self, let res = await self.engine.sizePath(remote: r.spec, path: e.path) else { return }
-            for i in self.allEntries.indices where self.allEntries[i].path == e.path { self.allEntries[i].size = res.bytes; self.allEntries[i].sizeComputed = true }
-            self.applyFilterSort()
-            self.setInfo(L("「\(e.name)」= ", "“\(e.name)” = ") + Format.bytes(res.bytes) + L("（\(res.count) 个文件）", " (\(res.count) files)"))
-        }
+        let rest = r.kind == .remote ? engine.sendCardsToSheet(panel.urls, remote: r.remote, root: path) : panel.urls
+        guard !rest.isEmpty else { return }
+        engine.addUploadJobs(sources: rest, destRemote: r.spec, destPath: path)
+        setInfo(L("已加入 \(rest.count) 个上传任务", "Queued \(rest.count) upload(s)"))
     }
 
     private func getInfo() {
         guard let r = root, let e = selectedFirst() else { return }
-        let vc = InfoSheetVC(entry: e, remote: r.spec, engine: engine) { [weak self] bytes in
+        let vc = InfoSheetVC(entry: e, spec: r.spec, engine: engine, cached: e.isDir ? sizeRecord(e) : nil) { [weak self] in
             guard let self else { return }
-            for i in self.allEntries.indices where self.allEntries[i].path == e.path { self.allEntries[i].size = bytes; self.allEntries[i].sizeComputed = true }
-            self.applyFilterSort()
+            self.requestWalk(r, e.path, id: e.fileID, manual: true)
         }
+        infoSheet = vc
         presentAsSheet(vc)
     }
 
@@ -1239,7 +2353,7 @@ final class BrowseVC: NSViewController, Refreshable, NSCollectionViewDataSource,
         let e = selectedFirst()
         Task { [weak self] in
             guard let self else { return }
-            guard let fid = await self.fileID(for: e) else { self.setInfo(L("这个位置不能共享", "This location can't be shared")); return }
+            guard let fid = await self.fileID(for: e) else { self.setWarning(L("这个位置不能共享", "This location can't be shared")); return }
             let name = e?.name ?? (self.path.isEmpty ? r.title : (self.path as NSString).lastPathComponent)
             self.presentAsSheet(ShareSheetVC(engine: self.engine, remote: r.remote, fileID: fid, name: name, isDir: e?.isDir ?? true))
         }
@@ -1276,7 +2390,7 @@ final class BrowseVC: NSViewController, Refreshable, NSCollectionViewDataSource,
 
     private func promptOpenLink() {
         guard let drive = engine.remotes.first(where: \.isDrive) else {
-            setInfo(L("先在「我的网盘」连接 Google Drive", "Connect Google Drive first (Remotes)")); return
+            setWarning(L("先在「我的网盘」连接 Google Drive", "Connect Google Drive first (Remotes)")); return
         }
         let a = NSAlert()
         a.messageText = L("打开 Google Drive 分享链接", "Open a Google Drive link")
@@ -1289,7 +2403,7 @@ final class BrowseVC: NSViewController, Refreshable, NSCollectionViewDataSource,
         a.addButton(withTitle: L("打开", "Open")); a.addButton(withTitle: L("取消", "Cancel"))
         a.window.initialFirstResponder = field
         guard a.runModal() == .alertFirstButtonReturn else { return }
-        guard let parsed = DriveLink.parse(field.stringValue) else { setInfo(L("看不懂这个链接", "That doesn't look like a Drive link")); return }
+        guard let parsed = DriveLink.parse(field.stringValue) else { setWarning(L("看不懂这个链接", "That doesn't look like a Drive link")); return }
         spinner.startAnimation(nil)
         setInfo(L("正在打开链接…", "Opening link…"))
         Task { [weak self] in
@@ -1297,7 +2411,7 @@ final class BrowseVC: NSViewController, Refreshable, NSCollectionViewDataSource,
             let info = await self.engine.driveFileInfo(remote: drive.name, fileID: parsed.id)
             self.spinner.stopAnimation(nil)
             guard let info else {
-                self.setInfo(L("打不开：链接无效，或者你的账号没有访问权限", "Can't open: invalid link, or your account has no access")); return
+                self.setWarning(L("打不开：链接无效，或者你的账号没有访问权限", "Can't open: invalid link, or your account has no access")); return
             }
             let name = info["name"] as? String ?? parsed.id
             if (info["mimeType"] as? String) == "application/vnd.google-apps.folder" {
@@ -1305,7 +2419,7 @@ final class BrowseVC: NSViewController, Refreshable, NSCollectionViewDataSource,
                 var links = BrowseRoot.savedLinks; links.removeAll { $0.folderID == parsed.id }; links.insert(r, at: 0)
                 BrowseRoot.savedLinks = links
                 self.rebuildSources()
-                self.open(r, path: "")
+                self.go(r, path: "")
                 let canAdd = ((info["capabilities"] as? [String: Any])?["canAddChildren"] as? Bool) ?? false
                 self.setInfo(canAdd ? L("已打开「\(name)」· 你可以往里上传", "Opened “\(name)” · you can upload here")
                                     : L("已打开「\(name)」· 只读（没有上传权限）", "Opened “\(name)” · read-only"))
@@ -1319,8 +2433,57 @@ final class BrowseVC: NSViewController, Refreshable, NSCollectionViewDataSource,
                 let dl = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first!
                 self.setInfo(L("正在下载「\(name)」…", "Downloading “\(name)”…"))
                 let ok = await self.engine.driveDownloadByID(remote: drive.name, fileID: parsed.id, into: dl)
-                self.setInfo(ok ? L("已下载到「下载」：\(name)", "Downloaded to Downloads: \(name)") : L("下载失败（详见运行日志）", "Download failed (see Logs)"))
+                if ok { self.setInfo(L("已下载到「下载」：\(name)", "Downloaded to Downloads: \(name)")) }
+                else { self.setWarning(L("下载失败（详见运行日志）", "Download failed (see Logs)")) }
                 if ok { NSWorkspace.shared.activateFileViewerSelecting([dl.appendingPathComponent(name)]) }
+            }
+        }
+    }
+
+    // MARK: 自检 / 截图钩子（只在 CLOUDFERRY_DATA_DIR 测试目录下生效）
+
+    var onTestListed: ((String) -> Void)?
+    var onTestSizerFinished: ((FolderSizer.Target, FolderSizeRecord?, String?) -> Void)?
+    var testEntries: [RemoteEntry] { entries }
+    var testSelectedIDs: [String] { selected().map(stableID) }
+    var testLocation: (spec: String, path: String)? { root.map { ($0.spec, path) } }
+    var testLoaded: Bool { pageState == .loaded && entriesKey == cacheKey && shownKey == cacheKey }
+    var testGrid: Bool { shownGrid }
+    func testSetGrid(_ grid: Bool) { viewSeg.selectedSegment = grid ? 0 : 1; applyViewMode() }
+    func testSelect(paths: [String]) { applySelection(entries.indices.filter { paths.contains(entries[$0].path) }); updateStatus() }
+    func testSort(_ key: String, ascending: Bool) { sortKey = key; sortAsc = ascending; applyFilterSort() }
+    func testReload() { reload() }
+    func testSizeText(_ path: String) -> String? { entries.first { $0.path == path }.map { sizeShown($0).text } }
+    func testSizeStatus() -> String { sizeBox.isHidden ? "" : sizeLabel.stringValue }
+    func testBackPlace() -> (path: String, selection: [String])? { back.last.map { ($0.path, $0.selection) } }
+    func testGoBack() { goBack() }
+    func testGoUp() { goUp() }
+    func testDidMutate(spec: String, dirs: [String], subtrees: [String] = []) { didMutate(spec: spec, dirs: dirs, subtrees: subtrees) }
+    var testBanner: String { infoBanner.stringValue }
+    func testTapSizeAction() { sizeActionTapped() }
+    /// What the planner would walk for `list` at path `p` of the open cloud (nothing is requested)
+    func testPlanTargets(_ list: [RemoteEntry], at p: String) -> [String] { root.map { planTargets($0, p, list).map(\.path) } ?? [] }
+
+    private func startTestHooks() {
+        guard isTestDataDir else { return }
+        let env = ProcessInfo.processInfo.environment
+        if let remote = env["CLOUDFERRY_SELFTEST_SIZES"], let cfg = env["RCLONE_CONFIG"], !cfg.hasPrefix(NSHomeDirectory() + "/.config") {
+            let phase = Int(env["CLOUDFERRY_SELFTEST_SIZES_PHASE"] ?? "1") ?? 1
+            Task { [weak self] in await self?.runSizesSelfTest(remote: remote, phase: phase, slow: env["CLOUDFERRY_SELFTEST_SIZES_SLOW"]) }
+            return
+        }
+        if let remote = env["CLOUDFERRY_SELFTEST_PREVIEW"], let cfg = env["RCLONE_CONFIG"], !cfg.hasPrefix(NSHomeDirectory() + "/.config") {
+            Task { [weak self] in await self?.runPreviewSelfTest(remote: remote, shots: env["CLOUDFERRY_SNAPSHOT_PREVIEW"]) }
+            return
+        }
+        // Snapshot: CLOUDFERRY_BROWSE_SELECT=<name> selects that item once the first listing is on screen
+        if let name = env["CLOUDFERRY_BROWSE_SELECT"] {
+            onTestListed = { [weak self] _ in
+                guard let self else { return }
+                self.onTestListed = nil
+                let rows = self.entries.indices.filter { self.entries[$0].name == name }
+                self.applySelection(rows); self.updateStatus()
+                if let f = rows.first { self.scrollTo(f) }
             }
         }
     }
@@ -1330,30 +2493,46 @@ private extension Double {
     func clamped(_ lo: Double, _ hi: Double, default d: Double) -> Double { self == 0 ? d : Swift.min(hi, Swift.max(lo, self)) }
 }
 
-// MARK: - 快速预览（图片 / 视频在线播放）
+// MARK: - 快速预览（图片 / 视频在线播放；放不了的视频显示海报 + 下载）
 
 @MainActor
 final class PreviewController: NSObject, NSWindowDelegate {
     static let shared = PreviewController()
+    /// Camera / container formats AVFoundation can't play: go straight to the poster view
+    static let unplayable: Set<String> = ["mxf", "braw", "r3d", "crm", "mkv", "avi"]
     private var panel: NSPanel?
+    private var bar: NSStackView?
     private let imageView = NSImageView()
     private let playerView = AVPlayerView()
     private let iconView = NSImageView()
     private let titleLabel = makeLabel("", size: 13, weight: .semibold)
     private let detailLabel = makeLabel("", size: 11.5, color: .secondaryLabelColor)
     private let spinner = NSProgressIndicator()
+    // Poster fallback
+    private let fallback = NSStackView()
+    private let fbImage = NSImageView()
+    private let fbNote = makeLabel("", size: 11.5, color: .tertiaryLabelColor)
+    private let fbButtons = NSStackView()
+    // Shown under the spinner when a video takes long to start (big file, slow link): the player keeps trying
+    private let slowBox = NSStackView()
+    private let slowNote = makeLabel("", size: 11.5, color: .secondaryLabelColor)
+    private let slowButtons = NSStackView()
     private var engine: QueueEngine?
     private var root: BrowseRoot?
     private var items: [RemoteEntry] = []
     private var meta: [String: DriveFileMeta] = [:]
     private var index = 0
     private var loadToken = 0
+    private var watch: Timer?
+    private var failObserver: NSObjectProtocol?
+    private var videoStarted: Date?
     var isVisible: Bool { panel?.isVisible ?? false }
 
     func show(engine: QueueEngine, root: BrowseRoot, items: [RemoteEntry], index: Int, meta: [String: DriveFileMeta]) {
         self.engine = engine; self.root = root; self.items = items; self.index = index; self.meta = meta
         if panel == nil { build() }
         panel?.makeKeyAndOrderFront(nil)
+        updateBarInset()
         load()
     }
     /// 预览开着时，选中别的文件就跟着切换（和访达的空格预览一样）
@@ -1361,12 +2540,13 @@ final class PreviewController: NSObject, NSWindowDelegate {
         guard isVisible, let e, !e.isDir, let i = items.firstIndex(where: { $0.path == e.path }), i != index else { return }
         index = i; load()
     }
-    func close() { playerView.player?.pause(); panel?.orderOut(nil) }
+    func close() { stopVideo(); panel?.orderOut(nil) }
 
     private func build() {
         let p = KeyPanel(contentRect: NSRect(x: 0, y: 0, width: 900, height: 620),
                          styleMask: [.titled, .closable, .resizable, .fullSizeContentView, .utilityWindow],
                          backing: .buffered, defer: false)
+        p.contentMinSize = NSSize(width: 560, height: 420)
         p.titlebarAppearsTransparent = true; p.titleVisibility = .hidden
         p.isFloatingPanel = true; p.hidesOnDeactivate = false
         p.appearance = NSAppearance(named: .darkAqua)
@@ -1389,9 +2569,37 @@ final class PreviewController: NSObject, NSWindowDelegate {
         let prev = CFButton("", style: .icon, symbol: "chevron.left") { [weak self] in self?.step(-1) }
         let next = CFButton("", style: .icon, symbol: "chevron.right") { [weak self] in self?.step(1) }
         let bar = hstack([prev, next, vstack([titleLabel, detailLabel], spacing: 2), flexibleSpacer()], spacing: 8)
-        bar.edgeInsets = NSEdgeInsets(top: 0, left: 80, bottom: 0, right: 16)
+        bar.edgeInsets = NSEdgeInsets(top: 0, left: 16, bottom: 0, right: 16)
+        self.bar = bar
         titleLabel.lineBreakMode = .byTruncatingMiddle
-        for x in [imageView, playerView, iconView, spinner, bar] as [NSView] { x.translatesAutoresizingMaskIntoConstraints = false; v.addSubview(x) }
+
+        // Poster + facts + actions for videos that can't play here
+        fbImage.imageScaling = .scaleProportionallyUpOrDown
+        fbImage.translatesAutoresizingMaskIntoConstraints = false
+        fbNote.alignment = .center; fbNote.lineBreakMode = .byWordWrapping; fbNote.cell?.wraps = true
+        fbNote.maximumNumberOfLines = 3; fbNote.preferredMaxLayoutWidth = 520
+        fbButtons.orientation = .horizontal; fbButtons.spacing = 8
+        // Hug the buttons so the centred column keeps them centred (otherwise they sit at the stack's leading edge)
+        fbButtons.setHuggingPriority(NSLayoutConstraint.Priority(999), for: .horizontal)
+        // (Name, size, kind, resolution and duration are already in the bar above: the column is poster, why, actions)
+        for x in [fbImage, fbNote, fbButtons] as [NSView] { fallback.addArrangedSubview(x) }
+        fallback.orientation = .vertical; fallback.alignment = .centerX; fallback.spacing = 6
+        fallback.setCustomSpacing(16, after: fbImage); fallback.setCustomSpacing(16, after: fbNote)
+        fallback.isHidden = true
+        slowNote.alignment = .center; slowNote.lineBreakMode = .byWordWrapping; slowNote.cell?.wraps = true
+        slowNote.maximumNumberOfLines = 2; slowNote.preferredMaxLayoutWidth = 420
+        slowButtons.orientation = .horizontal; slowButtons.spacing = 8
+        slowButtons.setHuggingPriority(NSLayoutConstraint.Priority(999), for: .horizontal)
+        slowBox.orientation = .vertical; slowBox.alignment = .centerX; slowBox.spacing = 10
+        slowBox.addArrangedSubview(slowNote); slowBox.addArrangedSubview(slowButtons)
+        slowBox.isHidden = true
+
+        for x in [imageView, playerView, iconView, fallback, spinner, slowBox, bar] as [NSView] { x.translatesAutoresizingMaskIntoConstraints = false; v.addSubview(x) }
+        let fbW = fbImage.widthAnchor.constraint(equalToConstant: 520); fbW.priority = .defaultHigh
+        let fbH = fbImage.heightAnchor.constraint(equalToConstant: 292); fbH.priority = .defaultHigh
+        // The poster gives way first when the window is small (never a conflict, whatever the size)
+        let fitW = fbImage.widthAnchor.constraint(lessThanOrEqualTo: v.widthAnchor, constant: -80); fitW.priority = NSLayoutConstraint.Priority(760)
+        let fitH = fbImage.heightAnchor.constraint(lessThanOrEqualTo: v.heightAnchor, constant: -230); fitH.priority = NSLayoutConstraint.Priority(760)
         NSLayoutConstraint.activate([
             bar.topAnchor.constraint(equalTo: v.topAnchor, constant: 6), bar.heightAnchor.constraint(equalToConstant: 40),
             bar.leadingAnchor.constraint(equalTo: v.leadingAnchor), bar.trailingAnchor.constraint(equalTo: v.trailingAnchor),
@@ -1402,11 +2610,36 @@ final class PreviewController: NSObject, NSWindowDelegate {
             iconView.centerXAnchor.constraint(equalTo: v.centerXAnchor), iconView.centerYAnchor.constraint(equalTo: v.centerYAnchor),
             iconView.widthAnchor.constraint(equalToConstant: 160), iconView.heightAnchor.constraint(equalToConstant: 160),
             spinner.centerXAnchor.constraint(equalTo: v.centerXAnchor), spinner.centerYAnchor.constraint(equalTo: v.centerYAnchor),
+            fallback.centerXAnchor.constraint(equalTo: v.centerXAnchor),
+            fallback.centerYAnchor.constraint(equalTo: v.centerYAnchor, constant: 20),
+            fallback.widthAnchor.constraint(lessThanOrEqualTo: v.widthAnchor, constant: -40),
+            fbW, fbH, fitW, fitH,
+            fbImage.heightAnchor.constraint(greaterThanOrEqualToConstant: 0),
+            slowBox.centerXAnchor.constraint(equalTo: v.centerXAnchor),
+            slowBox.topAnchor.constraint(equalTo: spinner.bottomAnchor, constant: 18),
+            slowBox.widthAnchor.constraint(lessThanOrEqualTo: v.widthAnchor, constant: -40),
         ])
         p.contentView = v
         p.center()
         panel = p
     }
+
+    /// Leave room for the real traffic-light buttons (their size / count depends on the window style and OS)
+    private func updateBarInset() {
+        guard let p = panel, let bar else { return }
+        var maxX: CGFloat = 0
+        if !p.styleMask.contains(.fullScreen) {
+            for t in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+                if let b = p.standardWindowButton(t), !b.isHidden, b.superview != nil {
+                    maxX = max(maxX, b.convert(b.bounds, to: nil).maxX)
+                }
+            }
+        }
+        bar.edgeInsets.left = maxX > 0 ? ceil(maxX) + 14 : 16
+    }
+    func windowDidResize(_ notification: Notification) { updateBarInset() }
+    func windowDidEnterFullScreen(_ notification: Notification) { updateBarInset() }
+    func windowDidExitFullScreen(_ notification: Notification) { updateBarInset() }
 
     private func step(_ d: Int) {
         guard !items.isEmpty else { return }
@@ -1414,30 +2647,31 @@ final class PreviewController: NSObject, NSWindowDelegate {
         load()
     }
 
+    private func details(_ e: RemoteEntry) -> [String] {
+        var d = [e.size >= 0 ? Format.bytes(e.size) : "—", FileIcons.kind(e)]
+        if let m = e.fileID.flatMap({ meta[$0] }) {
+            if let w = m.width, let h = m.height { d.append("\(w)×\(h)") }
+            if let ms = m.durationMs { d.append(Format.timecode(Double(ms) / 1000)) }
+        }
+        return d
+    }
+
     private func load() {
         guard let engine, let root, index < items.count else { return }
         let e = items[index]
         loadToken += 1; let token = loadToken
         titleLabel.stringValue = e.name
-        var d = [Format.bytes(e.size), FileIcons.kind(e)]
-        if let m = e.fileID.flatMap({ meta[$0] }) {
-            if let w = m.width, let h = m.height { d.append("\(w)×\(h)") }
-            if let ms = m.durationMs { d.append(Format.timecode(Double(ms) / 1000)) }
-        }
-        detailLabel.stringValue = d.joined(separator: "  ·  ") + "   " + L("（←/→ 切换，空格关闭）", "(←/→ to switch, Space to close)")
-        playerView.player?.pause(); playerView.player = nil
+        detailLabel.stringValue = details(e).joined(separator: "  ·  ") + "   " + L("（←/→ 切换，空格关闭）", "(←/→ to switch, Space to close)")
+        stopVideo()
         imageView.image = nil
-        imageView.isHidden = true; playerView.isHidden = true; iconView.isHidden = true
+        imageView.isHidden = true; playerView.isHidden = true; iconView.isHidden = true; fallback.isHidden = true; slowBox.isHidden = true
         spinner.startAnimation(nil)
-        if e.isVideo, let url = engine.serveURL(spec: root.spec, path: e.path) {
-            // 视频：通过本机 rclone 边下边播（支持拖动进度条）
-            let asset = AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": engine.serveHeaders])
-            let player = AVPlayer(playerItem: AVPlayerItem(asset: asset))
-            playerView.player = player
-            playerView.isHidden = false
-            spinner.stopAnimation(nil)
-            player.play()
-            return
+        if e.isVideo {
+            if Self.unplayable.contains(e.ext) {
+                showFallback(e, note: L("\(e.ext.uppercased()) 格式没法在这里播放。", "\(e.ext.uppercased()) files can't play here."))
+                return
+            }
+            if let url = engine.serveURL(spec: root.spec, path: e.path) { startVideo(e, url: url, token: token); return }
         }
         if e.isImage {
             Task { [weak self] in
@@ -1462,9 +2696,161 @@ final class PreviewController: NSObject, NSWindowDelegate {
         showIcon(e)
     }
 
+    /// Stream through the local rclone (Range requests, so scrubbing works). Watch for failures and buffering.
+    private func startVideo(_ e: RemoteEntry, url: URL, token: Int) {
+        guard let engine else { return }
+        let asset = AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": engine.serveHeaders])
+        let item = AVPlayerItem(asset: asset)
+        let player = AVPlayer(playerItem: item)
+        playerView.player = player
+        playerView.isHidden = false
+        videoStarted = Date()
+        player.play()
+        failObserver = NotificationCenter.default.addObserver(forName: AVPlayerItem.failedToPlayToEndTimeNotification, object: item, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, token == self.loadToken else { return }
+                self.videoFailed(e)
+            }
+        }
+        let t = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.pollVideo(e, token: token) }
+        }
+        RunLoop.main.add(t, forMode: .common)
+        watch = t
+    }
+
+    private func pollVideo(_ e: RemoteEntry, token: Int) {
+        guard token == loadToken, let player = playerView.player, let item = player.currentItem else {
+            watch?.invalidate(); watch = nil; return
+        }
+        if item.status == .failed || player.status == .failed { videoFailed(e); return }
+        // Still not open after 20 s: a big file on a slow link, or a format macOS silently can't open. Keep trying,
+        // and offer the ways out next to the spinner (not the "can't play" poster: it may just be slow).
+        if item.status == .unknown, let s = videoStarted, Date().timeIntervalSince(s) > 20, slowBox.isHidden { showSlowStart(e) }
+        if item.status == .readyToPlay, !slowBox.isHidden { slowBox.isHidden = true }
+        let buffering = item.status == .unknown || player.timeControlStatus == .waitingToPlayAtSpecifiedRate
+        if buffering { spinner.startAnimation(nil) } else { spinner.stopAnimation(nil) }
+    }
+
+    private func showSlowStart(_ e: RemoteEntry) {
+        slowNote.stringValue = L("视频还在加载…大文件或网速慢时要等一会儿。", "Still loading… large videos can take a while to start.")
+        slowButtons.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        for b in actionButtons(e, primary: false) { slowButtons.addArrangedSubview(b) }
+        slowBox.isHidden = false
+    }
+
+    /// Download… (+ Open in Google Drive on Drive)
+    private func actionButtons(_ e: RemoteEntry, primary: Bool) -> [NSView] {
+        guard let engine, let root else { return [] }
+        var out: [NSView] = [CFButton(L("下载…", "Download…"), style: primary ? .primary : .secondary, size: .small, symbol: "arrow.down.circle") { [weak self] in
+            self?.download(e)
+        }]
+        if engine.remote(named: root.remote)?.isDrive ?? false, let fid = e.fileID {
+            let link = meta[fid]?.webViewLink ?? "https://drive.google.com/file/d/\(fid)/view"
+            out.append(CFButton(L("在 Google Drive 中打开", "Open in Google Drive"), style: .secondary, size: .small, symbol: "safari") {
+                if let u = URL(string: link) { NSWorkspace.shared.open(u) }
+            })
+        }
+        return out
+    }
+
+    /// Why AVFoundation gave up, in words people understand (its own messages are terse and English-only)
+    private func reason(for error: Error?) -> String {
+        guard let ns = error as NSError? else { return L("macOS 打不开这个文件", "macOS couldn't open it") }
+        if ns.domain == NSURLErrorDomain { return L("网络连接中断了", "the connection dropped") }
+        if ns.domain == AVFoundationErrorDomain, let code = AVError.Code(rawValue: ns.code) {
+            switch code {
+            case .fileFormatNotRecognized, .decoderNotFound, .decoderTemporarilyUnavailable:
+                return L("macOS 不支持这种视频格式", "macOS can't decode this format")
+            case .fileFailedToParse, .decodeFailed:
+                return L("文件可能已损坏或不完整", "the file looks damaged or incomplete")
+            case .contentIsProtected, .contentIsNotAuthorized:
+                return L("文件受保护", "the file is protected")
+            default: break
+            }
+        }
+        return L("macOS 打不开这个文件", "macOS couldn't open it")
+    }
+
+    private func videoFailed(_ e: RemoteEntry) {
+        let why = reason(for: playerView.player?.currentItem?.error ?? playerView.player?.error)
+        stopVideo()
+        showFallback(e, note: L("这个视频没法在这里播放：\(why)。", "This video can't play here: \(why)."))
+    }
+
+    private func stopVideo() {
+        watch?.invalidate(); watch = nil
+        if let o = failObserver { NotificationCenter.default.removeObserver(o); failObserver = nil }
+        playerView.player?.pause(); playerView.player = nil
+        videoStarted = nil
+    }
+
+    /// Poster (Drive's 2000 px thumbnail, or Quick Look for local remotes), resolution, duration, size + actions
+    private func showFallback(_ e: RemoteEntry, note: String) {
+        guard let engine, let root else { return }
+        let token = loadToken
+        spinner.stopAnimation(nil)
+        playerView.isHidden = true
+        slowBox.isHidden = true
+        fbNote.stringValue = note + L("可以下载到本机，用剪辑软件打开。", " Download it and open it in your editing app.")
+        fbImage.image = FileIcons.icon(for: e)
+        fbButtons.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        for b in actionButtons(e, primary: true) { fbButtons.addArrangedSubview(b) }
+        fallback.isHidden = false
+        Task { [weak self] in
+            guard let self else { return }
+            var img: NSImage? = nil
+            if let fid = e.fileID, let link = self.meta[fid]?.thumbnailLink {
+                img = await engine.driveThumbnail(remote: root.remote, fileID: fid, link: link, px: 2000)
+            }
+            if img == nil, let lp = await engine.localPath(remote: root.remote, path: e.path) {
+                img = await ThumbnailStore.quickLook(path: lp, px: 1000)
+            }
+            guard token == self.loadToken, let img else { return }
+            self.fbImage.image = img
+        }
+    }
+
+    private func download(_ e: RemoteEntry) {
+        guard let engine, let root else { return }
+        let op = NSOpenPanel()
+        op.canChooseDirectories = true; op.canChooseFiles = false; op.allowsMultipleSelection = false
+        op.prompt = L("下载到这里", "Download here")
+        guard op.runModal() == .OK, let dest = op.urls.first else { return }
+        engine.addJob(sourceFs: "\(root.spec):\(e.path)", sourceLabel: e.name, destFs: dest.path, destLabel: dest.lastPathComponent,
+                      direction: .download, isSingleFile: true)
+        fbNote.stringValue = L("已加入下载队列 → ", "Queued for download → ") + dest.lastPathComponent
+    }
+
     private func showIcon(_ e: RemoteEntry) { iconView.image = FileIcons.icon(for: e); iconView.isHidden = false }
 
-    func windowWillClose(_ notification: Notification) { playerView.player?.pause() }
+    func windowWillClose(_ notification: Notification) { stopVideo() }
+
+    // MARK: Test hooks (CLOUDFERRY_SELFTEST_PREVIEW)
+    struct TestState { var fallback: Bool; var ready: Bool; var buffering: Bool; var title: String; var note: String; var barInset: CGFloat; var buttons: [String] }
+    var testState: TestState {
+        TestState(fallback: !fallback.isHidden, ready: playerView.player?.currentItem?.status == .readyToPlay,
+                  buffering: spinner.isHidden == false && playerView.player != nil && !playerView.isHidden,
+                  title: titleLabel.stringValue, note: fbNote.stringValue, barInset: bar?.edgeInsets.left ?? 0,
+                  buttons: fbButtons.arrangedSubviews.compactMap { ($0 as? NSButton)?.title.trimmingCharacters(in: .whitespaces) })
+    }
+    func testPreview(_ e: RemoteEntry) {
+        guard let i = items.firstIndex(where: { $0.path == e.path }) else { return }
+        index = i; load()
+    }
+    /// Renders the panel's content (window background first, like the app's snapshot tool)
+    func testRender(to url: URL) {
+        guard let v = panel?.contentView else { return }
+        v.layoutSubtreeIfNeeded()
+        guard let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds), let out = v.bitmapImageRepForCachingDisplay(in: v.bounds),
+              let ctx = NSGraphicsContext(bitmapImageRep: out) else { return }
+        v.cacheDisplay(in: v.bounds, to: rep)
+        NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = ctx
+        (panel?.backgroundColor ?? .black).setFill(); NSRect(origin: .zero, size: v.bounds.size).fill()
+        rep.draw(in: NSRect(origin: .zero, size: v.bounds.size), from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+        NSGraphicsContext.restoreGraphicsState()
+        try? out.representation(using: .png, properties: [:])?.write(to: url)
+    }
 }
 
 /// 能接收方向键/空格的预览窗
@@ -1621,20 +3007,31 @@ final class ShareSheetVC: NSViewController {
 
 @MainActor
 final class InfoSheetVC: NSViewController {
-    private let entry: RemoteEntry
-    private let remote: String
+    let entry: RemoteEntry
+    let spec: String
     private let engine: QueueEngine
-    private let onSized: (Int64) -> Void
+    private let cached: FolderSizeRecord?
+    private let onCalculate: () -> Void
     private let sizeValue = makeLabel("", size: 13, weight: .medium)
     private let spinner = NSProgressIndicator()
 
-    init(entry: RemoteEntry, remote: String, engine: QueueEngine, onSized: @escaping (Int64) -> Void) {
-        self.entry = entry; self.remote = remote; self.engine = engine; self.onSized = onSized
+    /// cached: the folder's size from the size cache (shown at once); onCalculate starts a manual walk, whose
+    /// result arrives through showResult(_:error:)
+    init(entry: RemoteEntry, spec: String, engine: QueueEngine, cached: FolderSizeRecord?, onCalculate: @escaping () -> Void) {
+        self.entry = entry; self.spec = spec; self.engine = engine; self.cached = cached; self.onCalculate = onCalculate
         super.init(nibName: nil, bundle: nil)
     }
     required init?(coder: NSCoder) { fatalError() }
 
     override func loadView() { view = NSView(frame: NSRect(x: 0, y: 0, width: 420, height: 260)) }
+
+    static func describe(_ r: FolderSizeRecord) -> String {
+        var s = (r.isOutdated ? "≈ " : "") + Format.bytes(r.bytes)
+            + L("（\(FolderWalkMath.grouped(r.files)) 个文件）", " (\(FolderWalkMath.grouped(r.files)) files)")
+            + " · " + FolderWalkMath.age(r.computedAt) + (r.isOutdated ? L("，之后有变化", ", changed since") : "")
+        if r.sizeless > 0 { s += L("，另有 \(r.sizeless) 个 Google 文档", ", plus \(r.sizeless) Google Docs") }
+        return s
+    }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -1644,18 +3041,24 @@ final class InfoSheetVC: NSViewController {
         icon.contentTintColor = Theme.accent
         let name = makeLabel(entry.name, size: 16, weight: .bold, multiline: true)
 
-        sizeValue.stringValue = entry.isDir ? (entry.sizeComputed ? Format.bytes(entry.size) : L("（未计算）", "(not calculated)")) : Format.bytes(entry.size)
+        if entry.isDir { sizeValue.stringValue = cached.map(Self.describe) ?? L("（未计算）", "(not calculated)") }
+        else { sizeValue.stringValue = entry.size < 0 ? L("—（Google 文档不占空间）", "— (Google Docs use no storage)") : Format.bytes(entry.size) }
+        sizeValue.font = Typo.number(13, .medium)
+        sizeValue.lineBreakMode = .byTruncatingTail
+        sizeValue.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         spinner.style = .spinning; spinner.controlSize = .small; spinner.isHidden = true
 
         var rows: [NSView] = [
             infoRow(L("类型", "Kind"), entry.isDir ? L("文件夹", "Folder") : ((entry.name as NSString).pathExtension.uppercased() + " " + L("文件", "file"))),
-            infoRow(L("位置", "Where"), "\(remote):\(entry.path)"),
+            infoRow(L("位置", "Where"), "\(spec):\(entry.path)"),
             infoRow(L("修改时间", "Modified"), Format.dateShort(entry.modTime)),
         ]
-        let sizeRow = hstack([makeLabel(L("大小", "Size") + "：", size: 12, color: .secondaryLabelColor), sizeValue, spinner, flexibleSpacer()])
+        let sizeKey = makeLabel(L("大小", "Size") + "：", size: 12, color: .secondaryLabelColor)
+        sizeKey.widthAnchor.constraint(equalToConstant: 70).isActive = true    // same key column as infoRow
+        let sizeRow = hstack([sizeKey, sizeValue, spinner, flexibleSpacer()])
         rows.append(sizeRow)
         if entry.isDir {
-            let calc = NSButton(title: L("计算大小", "Calculate size"), target: nil, action: nil)
+            let calc = NSButton(title: cached == nil ? L("计算大小", "Calculate size") : L("重新计算", "Recalculate"), target: nil, action: nil)
             calc.bezelStyle = .rounded; calc.controlSize = .small
             calc.onAction { [weak self] in self?.calculate() }
             rows.append(hstack([calc, flexibleSpacer()]))
@@ -1686,17 +3089,13 @@ final class InfoSheetVC: NSViewController {
 
     private func calculate() {
         spinner.isHidden = false; spinner.startAnimation(nil)
-        sizeValue.stringValue = L("计算中…", "Calculating…")
-        let rn = remote, p = entry.path
-        Task { [weak self] in
-            let r = await self?.engine.sizePath(remote: rn, path: p)
-            self?.spinner.stopAnimation(nil); self?.spinner.isHidden = true
-            if let r {
-                self?.sizeValue.stringValue = Format.bytes(r.bytes) + L("（\(r.count) 个文件）", " (\(r.count) files)")
-                self?.onSized(r.bytes)
-            } else {
-                self?.sizeValue.stringValue = L("计算失败", "Failed")
-            }
-        }
+        sizeValue.stringValue = L("计算中…（只读取文件列表）", "Calculating… (reads the file list only)")
+        onCalculate()
+    }
+
+    func showResult(_ rec: FolderSizeRecord?, error: String?) {
+        spinner.stopAnimation(nil); spinner.isHidden = true
+        if let rec { sizeValue.stringValue = Self.describe(rec) }
+        else { sizeValue.stringValue = L("计算失败", "Failed") + (error.map { L("：", ": ") + $0 } ?? "") }
     }
 }

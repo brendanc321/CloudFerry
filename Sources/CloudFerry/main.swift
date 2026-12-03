@@ -29,14 +29,22 @@ if let dir = ProcessInfo.processInfo.environment["CLOUDFERRY_MAKEGLYPHS"] {
 if let l = ProcessInfo.processInfo.environment["CLOUDFERRY_LANG"], let lang = Language(rawValue: l) {
     Loc.current = lang
 }
+CardPickerLab.runIfRequested()   // card content picker self-test / snapshots (CLOUDFERRY_SELFTEST_PICKER etc.); no-op otherwise
 
 // 只允许一个 CloudFerry 在跑：两个实例会读写同一个队列文件，同一个任务会被传两遍，界面也会互相拖慢
 // （2026-11 实际发生过：重启后 /Applications 里的和开发目录里的各开了一个）。
 // 用文件锁而不是查进程列表：两个同时启动也只有一个能拿到锁；进程退出/崩溃时系统自动释放。
 // 测试用 CLOUDFERRY_DATA_DIR 时锁文件在测试目录里，不会和正在用的 App 冲突。
 if !SingleInstance.acquire() {
-    SingleInstance.wakeRunningCopy()
-    exit(0)
+    // A newer CloudFerry (e.g. 1.4 opened from its disk image while 1.3 is still running) starts far enough
+    // to ask whether to quit the old copy and continue (AppDelegate → AppMover.resolveTakeover); until then it
+    // touches no queue, settings or rclone. Same or older version: just bring the running copy forward.
+    if let older = AppMover.olderRunningCopy() {
+        AppMover.pendingTakeover = older
+    } else {
+        SingleInstance.wakeRunningCopy()
+        exit(0)
+    }
 }
 
 MainActor.assumeIsolated {

@@ -9,7 +9,7 @@ final class NewTransferSheetVC: NSViewController {
     private let srcPath = NSTextField(string: "")
     private let srcLocal = NSTextField(string: "")
     private let dstRemote = NSPopUpButton()
-    private let dstPath = NSTextField(string: "CardBackup")
+    private let dstPath = NSTextField(string: "")
     private let dstLocal = NSTextField(string: "")
     private let presetPopup = NSPopUpButton()
     private let srcContainer = NSStackView()
@@ -42,6 +42,7 @@ final class NewTransferSheetVC: NSViewController {
         if let d = engine.defaultDestRemote, let i = engine.remotes.firstIndex(where: { $0.name == d }) {
             dstRemote.selectItem(at: i)
         }
+        dstPath.stringValue = engine.defaultDestPath
         let pathPH = L("路径，如 CardBackup/2026（留空为根目录）", "Path, e.g. CardBackup/2026 (blank = root)")
         srcPath.placeholderString = pathPH
         dstPath.placeholderString = pathPH
@@ -54,11 +55,9 @@ final class NewTransferSheetVC: NSViewController {
         presetPopup.addItems(withTitles: Preset.all.map { $0.name })
         if let i = Preset.all.firstIndex(where: { $0.id == engine.selectedPresetID }) { presetPopup.selectItem(at: i) }
         presetPopup.widthAnchor.constraint(equalToConstant: 260).isActive = true
-        presetPopup.onAction { [weak self] in
-            guard let self else { return }
-            engine.applyPreset(Preset.all[presetPopup.indexOfSelectedItem])
-        }
-        let presetRow = hstack([makeLabel(L("传输参数预设", "Transfer preset"), size: 13, weight: .medium), presetPopup, flexibleSpacer()])
+        // The preset applies to this task only (Settings keep their own preset)
+        let presetNote = makeLabel(L("只用于这个任务", "This task only"), size: 11.5, color: .secondaryLabelColor)
+        let presetRow = hstack([makeLabel(L("传输参数预设", "Transfer preset"), size: 13, weight: .medium), presetPopup, presetNote, flexibleSpacer()])
 
         let cancel = CFButton(L("取消", "Cancel"), style: .secondary)
         cancel.keyEquivalent = "\u{1b}"
@@ -100,7 +99,14 @@ final class NewTransferSheetVC: NSViewController {
     private func endpoint(isRemote: Bool, remote: NSPopUpButton, path: NSTextField, local: NSTextField) -> NSView {
         if isRemote {
             remote.widthAnchor.constraint(equalToConstant: 200).isActive = true
-            let row = hstack([remote, makeLabel(":", color: .secondaryLabelColor), path])
+            let pick = CFButton("", style: .icon, symbol: "folder") { [weak self] in
+                guard let self, let name = engine.remotes[safe: remote.indexOfSelectedItem]?.name else { return }
+                DriveFolderPicker.present(from: self, engine: engine, remote: name, initialPath: path.stringValue) { p in
+                    if let p { path.stringValue = p }
+                }
+            }
+            pick.toolTip = L("在网盘里选择文件夹", "Choose a folder in the cloud")
+            let row = hstack([remote, makeLabel(":", color: .secondaryLabelColor), path, pick])
             path.setContentHuggingPriority(.defaultLow, for: .horizontal)
             return row
         } else {
@@ -115,18 +121,50 @@ final class NewTransferSheetVC: NSViewController {
         }
     }
 
+    /// Settings for this task: nil = the current settings; otherwise the chosen preset (this task only)
+    private var chosenPreset: (settings: TransferSettings?, name: String?) {
+        let p = Preset.all[max(0, presetPopup.indexOfSelectedItem)]
+        return p.id == engine.selectedPresetID ? (nil, nil) : (p.settings, p.name)
+    }
+
     private func add() {
         let srcName = engine.remotes[safe: srcRemote.indexOfSelectedItem]?.name ?? ""
         let dstName = engine.remotes[safe: dstRemote.indexOfSelectedItem]?.name ?? ""
-        let sourceFs = sourceIsRemote ? "\(srcName):\(srcPath.stringValue)" : srcLocal.stringValue
-        let destFs = destIsRemote ? "\(dstName):\(dstPath.stringValue)" : dstLocal.stringValue
+        let local = (srcLocal.stringValue as NSString).expandingTildeInPath
+        let sourceFs = sourceIsRemote ? "\(srcName):\(srcPath.stringValue)" : local
+        let destFs = destIsRemote ? "\(dstName):\(dstPath.stringValue)" : (dstLocal.stringValue as NSString).expandingTildeInPath
         if (sourceIsRemote ? srcName.isEmpty : srcLocal.stringValue.isEmpty)
             || (destIsRemote ? dstName.isEmpty : dstLocal.stringValue.isEmpty) {
             let a = NSAlert(); a.messageText = L("请填写来源和目的地", "Please fill in source and destination"); a.runModal(); return
         }
-        let srcLabel = sourceIsRemote ? "\(srcName): \(srcPath.stringValue)" : URL(fileURLWithPath: srcLocal.stringValue).lastPathComponent
-        let dstLabel = destIsRemote ? "\(dstName): \(dstPath.stringValue)" : URL(fileURLWithPath: dstLocal.stringValue).lastPathComponent
-        engine.addJob(sourceFs: sourceFs, sourceLabel: srcLabel, destFs: destFs, destLabel: dstLabel, direction: direction)
+        if !sourceIsRemote, !FileManager.default.fileExists(atPath: local) {
+            let a = NSAlert()
+            a.messageText = L("找不到这个位置", "That location doesn't exist")
+            a.informativeText = local + L("\n\n储存卡或硬盘可能没插好，或者路径拼错了。可以点「选择…」重新挑选。",
+                                          "\n\nThe card or drive may be unplugged, or the path mistyped. Click “Choose…” to pick it again.")
+            a.runModal(); return
+        }
+        let preset = chosenPreset
+        if direction == .upload {
+            // Uploads go the same way as drops: cards open the import sheet, other items get a same-named folder
+            let url = URL(fileURLWithPath: local)
+            let (cards, rest) = engine.cardSources(for: [url])
+            dismiss(self)
+            // The sheet opens pointed at the destination chosen here; the shoot layout goes under it
+            if !cards.isEmpty {
+                CardImportPanel.open(engine: engine, cards: cards, settings: preset.settings, presetName: preset.name,
+                                     remote: dstName, root: dstPath.stringValue)
+            }
+            if !rest.isEmpty {
+                engine.addUploadJobs(sources: rest, destRemote: dstName, destPath: dstPath.stringValue,
+                                     settings: preset.settings, presetName: preset.name)
+            }
+            return
+        }
+        let srcLabel = sourceIsRemote ? "\(srcName): \(srcPath.stringValue)" : URL(fileURLWithPath: local).lastPathComponent
+        let dstLabel = destIsRemote ? "\(dstName): \(dstPath.stringValue)" : URL(fileURLWithPath: destFs).lastPathComponent
+        engine.addJob(sourceFs: sourceFs, sourceLabel: srcLabel, destFs: destFs, destLabel: dstLabel, direction: direction,
+                      settings: preset.settings, presetName: preset.name)
         dismiss(self)
     }
 }

@@ -35,11 +35,11 @@ struct BrowseRoot: Equatable, Codable, Hashable {
     /// 用户打开过的分享链接（保存在偏好设置里，侧边栏「链接」一栏）
     static var savedLinks: [BrowseRoot] {
         get {
-            guard let d = UserDefaults.standard.data(forKey: "cf.browseLinks"),
+            guard let d = Prefs.data(forKey: "cf.browseLinks"),
                   let v = try? JSONDecoder().decode([BrowseRoot].self, from: d) else { return [] }
             return v
         }
-        set { UserDefaults.standard.set(try? JSONEncoder().encode(newValue), forKey: "cf.browseLinks") }
+        set { Prefs.set(try? JSONEncoder().encode(newValue), forKey: "cf.browseLinks") }
     }
 }
 
@@ -104,6 +104,7 @@ extension QueueEngine {
     /// 移动（同一网盘内 Google Drive 是服务器端移动，几乎瞬间完成）。返回失败个数
     func moveEntries(fromSpec: String, _ items: [RemoteEntry], toSpec: String, toDir: String) async -> Int {
         guard let client else { return items.count }
+        beginBackgroundOp(); defer { endBackgroundOp() }   // v1.4: keeps the Mac awake; "All done" waits for it
         var failed = 0
         for e in items {
             let dst = Self.join(toDir, e.name)
@@ -150,6 +151,7 @@ extension QueueEngine {
     /// 直接取到本机某个文件夹（拖到访达时用；大文件/文件夹改走下载队列）
     func fetchToLocal(spec: String, _ e: RemoteEntry, into dir: URL) async -> Bool {
         guard let client else { return false }
+        beginBackgroundOp(); defer { endBackgroundOp() }   // v1.4: keeps the Mac awake; "All done" waits for it
         do {
             if e.isDir {
                 _ = try await client.call("sync/copy", ["srcFs": "\(spec):\(e.path)", "dstFs": dir.appendingPathComponent(e.name).path], timeout: 7200)
@@ -265,7 +267,7 @@ extension QueueEngine {
         for _ in 0..<10 {
             var url = "https://www.googleapis.com/drive/v3/files?pageSize=1000&supportsAllDrives=true&includeItemsFromAllDrives=true"
                 + "&q=" + Self.q(query)
-                + "&fields=" + Self.q("nextPageToken,files(id,thumbnailLink,videoMediaMetadata(durationMillis),imageMediaMetadata(width,height),webViewLink,shared,ownedByMe,owners(displayName))")
+                + "&fields=" + Self.q("nextPageToken,files(id,thumbnailLink,videoMediaMetadata(durationMillis,width,height),imageMediaMetadata(width,height),webViewLink,shared,ownedByMe,owners(displayName))")
             if let pageToken { url += "&pageToken=" + Self.q(pageToken) }
             guard let (code, data) = await driveRequest(remote: root.remote, "GET", url), code == 200,
                   let j = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { break }
@@ -276,7 +278,8 @@ extension QueueEngine {
                 let owner = (f["owners"] as? [[String: Any]])?.first
                 out[id] = DriveFileMeta(thumbnailLink: f["thumbnailLink"] as? String,
                                         durationMs: (video?["durationMillis"] as? String).flatMap(Int.init) ?? (video?["durationMillis"] as? NSNumber)?.intValue,
-                                        width: (image?["width"] as? NSNumber)?.intValue, height: (image?["height"] as? NSNumber)?.intValue,
+                                        width: ((image ?? video)?["width"] as? NSNumber)?.intValue,
+                                        height: ((image ?? video)?["height"] as? NSNumber)?.intValue,
                                         webViewLink: f["webViewLink"] as? String,
                                         shared: f["shared"] as? Bool ?? false, ownedByMe: f["ownedByMe"] as? Bool ?? true,
                                         ownerName: owner?["displayName"] as? String)
@@ -344,6 +347,7 @@ extension QueueEngine {
     /// 按文件 ID 下载（别人分享的单个文件链接）
     func driveDownloadByID(remote: String, fileID: String, into dir: URL) async -> Bool {
         guard let client else { return false }
+        beginBackgroundOp(); defer { endBackgroundOp() }   // v1.4: keeps the Mac awake; "All done" waits for it
         do {
             _ = try await client.call("backend/command", ["command": "copyid", "fs": "\(remote):",
                                                           "arg": [fileID, dir.path + "/"]], timeout: 7200)

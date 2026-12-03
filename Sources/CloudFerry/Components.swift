@@ -4,13 +4,50 @@ import ObjectiveC
 // MARK: - Formatting helpers
 
 enum Format {
+    /// File / transfer sizes in decimal units, like Finder, camera card labels and Google's 750 GB cap
+    /// (a 256 GB card reads "256 GB", not "238 GB"). Same rounding as Finder: KB whole, MB one decimal,
+    /// GB/TB two decimals, trailing zeros dropped. Always "." as decimal point (matches Format.speed).
+    /// Negative sizes (unknown, e.g. folders listed with Size -1) read "—".
     static func bytes(_ b: Int64) -> String {
-        if b <= 0 { return "0 B" }
+        if b < 0 { return "—" }
+        if b < 1000 { return "\(b) B" }
+        let units = ["KB", "MB", "GB", "TB", "PB"]
+        let decimals = [0, 1, 2, 2, 2]
+        var v = Double(b) / 1000
+        var i = 0
+        while i < units.count - 1 {
+            let p = pow(10, Double(decimals[i]))
+            if (v * p).rounded() / p < 1000 { break }
+            v /= 1000; i += 1
+        }
+        var s = String(format: "%.\(decimals[i])f", v)
+        if s.contains(".") {
+            while s.hasSuffix("0") { s.removeLast() }
+            if s.hasSuffix(".") { s.removeLast() }
+        }
+        return s + " " + units[i]
+    }
+    /// Memory sizes (RAM) stay binary, like "About This Mac" (32 GB of RAM, not 34.4 GB).
+    static func memory(_ b: Int64) -> String {
+        if b < 0 { return "—" }
         let f = ByteCountFormatter()
-        f.countStyle = .binary
-        f.allowedUnits = b < 1024 ? [.useBytes] : [.useKB, .useMB, .useGB, .useTB]
+        f.countStyle = .memory
         return f.string(fromByteCount: b)
     }
+    /// A clock time that also says the day when it isn't today: "04:20", "tomorrow 04:20", "Dec 5 04:20".
+    static func clockDay(_ d: Date, now: Date = Date()) -> String {
+        let cal = Calendar.current
+        let hm = clockDayFmt.string(from: d)
+        if cal.isDate(d, inSameDayAs: now) { return hm }
+        if let tmr = cal.date(byAdding: .day, value: 1, to: now), cal.isDate(d, inSameDayAs: tmr) {
+            return L("明天 ", "tomorrow ") + hm
+        }
+        let f = DateFormatter()
+        f.locale = Loc.appleLocale
+        f.setLocalizedDateFormatFromTemplate("MMMd")
+        return f.string(from: d) + " " + hm
+    }
+    private static let clockDayFmt: DateFormatter = { let f = DateFormatter(); f.dateFormat = "HH:mm"; return f }()
     static func speed(_ bytesPerSec: Double) -> String {
         if bytesPerSec < 1 { return "0 MB/s" }
         let mb = bytesPerSec / 1_000_000
@@ -309,8 +346,12 @@ func makeVScroll(maxWidth: CGFloat = 920) -> (scroll: NSScrollView, content: NSS
     content.spacing = 16
     content.translatesAutoresizingMaskIntoConstraints = false
     doc.addSubview(content)
+    // Fill the column up to maxWidth. Kept just above label hugging (251) but below the sidebar's holding
+    // priority (260) and the window's own size (500): when a page caps its column (maxWidth, or a required
+    // limit inside it), an unsatisfiable fill must not shrink the window or push the sidebar wider.
     let fill = content.widthAnchor.constraint(equalTo: doc.widthAnchor, constant: -Theme.Page.side * 2)
-    fill.priority = .defaultHigh
+    fill.priority = NSLayoutConstraint.Priority(255)
+    content.setHuggingPriority(.defaultLow, for: .horizontal)
     NSLayoutConstraint.activate([
         content.topAnchor.constraint(equalTo: doc.topAnchor, constant: Theme.Page.top),
         content.bottomAnchor.constraint(equalTo: doc.bottomAnchor, constant: -Theme.Page.bottom),
