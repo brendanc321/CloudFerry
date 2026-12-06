@@ -35,13 +35,9 @@ final class NewTransferSheetVC: NSViewController {
             L("本地拷贝（本机 → 本机）", "Local copy (Mac → Mac)")])
         directionPopup.onAction { [weak self] in self?.rebuildEndpoints() }
 
-        for p in [srcRemote, dstRemote] {
-            p.removeAllItems()
-            p.addItems(withTitles: engine.remotes.map { "\($0.name) · \($0.typeLabel)" })
-        }
-        if let d = engine.defaultDestRemote, let i = engine.remotes.firstIndex(where: { $0.name == d }) {
-            dstRemote.selectItem(at: i)
-        }
+        // Every account's My Drive and its Shared drives (items carry the rclone spec)
+        fillLocationPopup(srcRemote, engine: engine, selected: nil)
+        fillLocationPopup(dstRemote, engine: engine, selected: engine.defaultDestRemote)
         dstPath.stringValue = engine.defaultDestPath
         let pathPH = L("路径，如 CardBackup/2026（留空为根目录）", "Path, e.g. CardBackup/2026 (blank = root)")
         srcPath.placeholderString = pathPH
@@ -100,7 +96,7 @@ final class NewTransferSheetVC: NSViewController {
         if isRemote {
             remote.widthAnchor.constraint(equalToConstant: 200).isActive = true
             let pick = CFButton("", style: .icon, symbol: "folder") { [weak self] in
-                guard let self, let name = engine.remotes[safe: remote.indexOfSelectedItem]?.name else { return }
+                guard let self, let name = remote.selectedSpec else { return }
                 DriveFolderPicker.present(from: self, engine: engine, remote: name, initialPath: path.stringValue) { p in
                     if let p { path.stringValue = p }
                 }
@@ -128,8 +124,8 @@ final class NewTransferSheetVC: NSViewController {
     }
 
     private func add() {
-        let srcName = engine.remotes[safe: srcRemote.indexOfSelectedItem]?.name ?? ""
-        let dstName = engine.remotes[safe: dstRemote.indexOfSelectedItem]?.name ?? ""
+        let srcName = srcRemote.selectedSpec ?? ""
+        let dstName = dstRemote.selectedSpec ?? ""
         let local = (srcLocal.stringValue as NSString).expandingTildeInPath
         let sourceFs = sourceIsRemote ? "\(srcName):\(srcPath.stringValue)" : local
         let destFs = destIsRemote ? "\(dstName):\(dstPath.stringValue)" : (dstLocal.stringValue as NSString).expandingTildeInPath
@@ -161,8 +157,8 @@ final class NewTransferSheetVC: NSViewController {
             }
             return
         }
-        let srcLabel = sourceIsRemote ? "\(srcName): \(srcPath.stringValue)" : URL(fileURLWithPath: local).lastPathComponent
-        let dstLabel = destIsRemote ? "\(dstName): \(dstPath.stringValue)" : URL(fileURLWithPath: destFs).lastPathComponent
+        let srcLabel = sourceIsRemote ? engine.destLabel(spec: srcName, path: srcPath.stringValue) : URL(fileURLWithPath: local).lastPathComponent
+        let dstLabel = destIsRemote ? engine.destLabel(spec: dstName, path: dstPath.stringValue) : URL(fileURLWithPath: destFs).lastPathComponent
         engine.addJob(sourceFs: sourceFs, sourceLabel: srcLabel, destFs: destFs, destLabel: dstLabel, direction: direction,
                       settings: preset.settings, presetName: preset.name)
         dismiss(self)

@@ -22,7 +22,8 @@ final class CardImportPanel: NSObject, NSWindowDelegate {
         if let s = shared {
             if let settings { s.vc.settingsOverride = settings; s.vc.presetName = presetName }
             s.vc.add(cards)
-            if let remote, engine.remotes.contains(where: { $0.name == remote }) { s.vc.setDestination(remote: remote, root: root ?? "") }
+            // remote is a location spec (My Drive "gdrive" or a Shared drive "gdrive,team_drive=…"): look up its account
+            if let remote, engine.remote(named: remote) != nil { s.vc.setDestination(remote: remote, root: root ?? "") }
             s.show(focus: focus)
             return
         }
@@ -163,9 +164,10 @@ final class CardImportVC: NSViewController, NSComboBoxDelegate, NSTextFieldDeleg
         self.engine = engine
         super.init(nibName: nil, bundle: nil)
         let firstMem = cards.lazy.compactMap { $0.uuid.flatMap { IngestPrefs.cardMemory[$0] } }.first
-        if let r = explicitRemote, engine.remotes.contains(where: { $0.name == r }) {
+        // remote: a location spec — an account's My Drive ("gdrive") or a Shared drive ("gdrive,team_drive=…")
+        if let r = explicitRemote, engine.remote(named: r) != nil {
             remote = r; rootPath = (explicitRoot ?? "").trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
-        } else if let m = firstMem, engine.remotes.contains(where: { $0.name == m.remote }) {
+        } else if let m = firstMem, engine.remote(named: m.remote) != nil {
             remote = m.remote; rootPath = m.root
         } else {
             remote = engine.defaultDestRemote ?? engine.remotes.first(where: { $0.isDrive })?.name ?? engine.remotes.first?.name ?? ""
@@ -336,13 +338,13 @@ final class CardImportVC: NSViewController, NSComboBoxDelegate, NSTextFieldDeleg
         projectCaption.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         remotePopup.onAction { [weak self] in
-            guard let self, let t = self.remotePopup.titleOfSelectedItem else { return }
+            guard let self, let t = self.remotePopup.selectedSpec else { return }
             self.remote = t
             self.loadListing(self.rootPath)
             self.recompute()
         }
         remotePopup.translatesAutoresizingMaskIntoConstraints = false
-        remotePopup.widthAnchor.constraint(equalToConstant: 130).isActive = true
+        remotePopup.widthAnchor.constraint(equalToConstant: 190).isActive = true
         rootButton = CFButton("", style: .secondary, symbol: "folder") { [weak self] in self?.chooseRoot() }
         rootButton.lineBreakMode = .byTruncatingMiddle
         rootButton.widthAnchor.constraint(lessThanOrEqualToConstant: 300).isActive = true
@@ -519,13 +521,12 @@ final class CardImportVC: NSViewController, NSComboBoxDelegate, NSTextFieldDeleg
 
     private func rebuildRemotes() {
         let names = engine.remotes.map { $0.name }
-        lastRemotesSig = names.joined(separator: "|")
-        remotePopup.removeAllItems()
-        remotePopup.addItems(withTitles: names)
-        if remote.isEmpty || !names.contains(remote) {
-            remote = engine.defaultDestRemote.flatMap { names.contains($0) ? $0 : nil } ?? engine.remotes.first(where: { $0.isDrive })?.name ?? names.first ?? ""
+        lastRemotesSig = names.joined(separator: "|") + "|" + engine.accountsSignature
+        if remote.isEmpty || engine.remote(named: remote) == nil {
+            remote = engine.defaultDestRemote.flatMap { engine.remote(named: $0) != nil ? $0 : nil } ?? engine.remotes.first(where: { $0.isDrive })?.name ?? names.first ?? ""
         }
-        if !remote.isEmpty { remotePopup.selectItem(withTitle: remote) }
+        fillLocationPopup(remotePopup, engine: engine, selected: remote.isEmpty ? nil : remote)
+        remotePopup.toolTip = remote.isEmpty ? nil : engine.locationName(spec: remote)
         remotePopup.isEnabled = !names.isEmpty
         updateRootButton()
     }
@@ -537,7 +538,7 @@ final class CardImportVC: NSViewController, NSComboBoxDelegate, NSTextFieldDeleg
             let b = BannerView(kind: none ? .warning : .info,
                                title: L("请先连接 Google Drive", "Connect Google Drive first"),
                                message: none ? L("连上之后这里会自动更新，不用关掉这个窗口。", "This sheet updates as soon as it's connected — no need to close it.")
-                                             : L("现在会备份到「\(remote)」。", "Backups will go to “\(remote)” for now."),
+                                             : L("现在会备份到「\(engine.locationName(spec: remote))」。", "Backups will go to “\(engine.locationName(spec: remote))” for now."),
                                actionTitle: L("连接 Google Drive", "Connect Google Drive")) {
                 NotificationCenter.default.post(name: .cfShowOnboarding, object: nil)
             }
@@ -548,7 +549,7 @@ final class CardImportVC: NSViewController, NSComboBoxDelegate, NSTextFieldDeleg
     }
 
     private func engineChanged() {
-        let sig = engine.remotes.map { $0.name }.joined(separator: "|")
+        let sig = engine.remotes.map { $0.name }.joined(separator: "|") + "|" + engine.accountsSignature
         if sig != lastRemotesSig {
             rebuildRemotes()
             refreshBanner()
@@ -739,7 +740,7 @@ final class CardImportVC: NSViewController, NSComboBoxDelegate, NSTextFieldDeleg
         }
         summaryLabel.stringValue = parts.joined(separator: " · ")
         let cap: Int64 = 750_000_000_000
-        let today = engine.todayUploaded
+        let today = engine.capUsed24h(RemoteSpec.base(remote))   // the cap is per Google account (Shared drives included)
         if engine.remote(named: remote)?.isDrive == true, today + totalBytes > cap {
             capLabel.stringValue = L("超过 Google 每天约 750 GB 的上传额度（今天已传 \(Format.bytes(today))）：到上限会自动暂停，第二天接着传。",
                                      "Over Google's ~750 GB/day upload allowance (\(Format.bytes(today)) used today): it pauses at the limit and resumes tomorrow.")
@@ -889,7 +890,7 @@ final class CardImportVC: NSViewController, NSComboBoxDelegate, NSTextFieldDeleg
     }
     func setDestination(remote r: String, root: String) {
         remote = r; rootPath = root
-        if remotePopup.itemTitles.contains(r) { remotePopup.selectItem(withTitle: r) }
+        fillLocationPopup(remotePopup, engine: engine, selected: r)
         updateRootButton()
         loadListing(root)
         recompute()

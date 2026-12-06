@@ -691,7 +691,7 @@ extension QueueEngine {
             let day = Self.dayKey(spec.naming.date)
             func nonEmpty(_ s: String) -> String? { let t = s.trimmingCharacters(in: .whitespaces); return t.isEmpty ? nil : t }
             func make(_ source: String, _ label: String, _ dest: String) -> TransferJob {
-                var j = TransferJob(sourceFs: source, sourceLabel: label, destFs: "\(remote):" + dest, destLabel: "\(remote): \(dest)",
+                var j = TransferJob(sourceFs: source, sourceLabel: label, destFs: "\(remote):" + dest, destLabel: destLabel(spec: remote, path: dest),
                                     direction: .upload, presetName: presetName ?? selectedPresetName, settings: override ?? settings)
                 j.volumeName = spec.name; j.volumeUUID = spec.uuid
                 // v1.4 merge: tie the task to this card like every other card task (jobs: mount path, capacity,
@@ -759,7 +759,9 @@ extension QueueEngine {
         guard job.direction == .upload, job.volumeUUID != nil || job.cardFolder != nil, !job.destIsLocal,
               let c = job.destFs.firstIndex(of: ":") else { return nil }
         let name = String(job.destFs[..<c])
-        guard !name.contains(",") else { return nil }
+        // A Shared drive keeps its full spec, so the safety folder sits in the same drive (rclone needs the same config
+        // for --backup-dir). Other parameterised specs (Shared with me, opened links) don't get one.
+        guard RemoteSpec.teamDrive(name) != nil || !name.contains(",") else { return nil }
         let path = String(job.destFs[job.destFs.index(after: c)...]).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         guard !path.isEmpty, !path.hasPrefix(Self.replacedFolder) else { return nil }
         let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd HHmmss"; f.locale = Locale(identifier: "en_US_POSIX")

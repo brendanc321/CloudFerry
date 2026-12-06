@@ -306,20 +306,31 @@ extension QueueEngine {
 
     /// The Google account behind a Drive remote (cached; refreshed from Drive about?fields=user).
     func accountEmail(for remote: String) -> String? {
-        guard self.remote(named: remote)?.isDrive == true else { return nil }
-        return accountEmails[remote]
+        let b = RemoteSpec.base(remote)   // a Shared drive spec belongs to its account
+        guard let r = self.remote(named: b), isGoogleAccount(r) else { return nil }
+        return accountEmails[b]
     }
 
     /// Looks up the signed-in account with the remote's own token. Never runs in test runs (no Google calls):
     /// there CLOUDFERRY_FAKE_ACCOUNT_EMAIL stands in for snapshots.
     @discardableResult
     func fetchAccountEmail(remote name: String) async -> String? {
-        guard remote(named: name)?.isDrive == true else { return nil }
+        guard let r = remote(named: name), isGoogleAccount(r) else { return nil }
         if isTestDataDir {
-            guard let fake = ProcessInfo.processInfo.environment["CLOUDFERRY_FAKE_ACCOUNT_EMAIL"], !fake.isEmpty else { return nil }
+            // "someone@example.com" for every account, or per remote: "fakedrive=a@example.com,fakework=b@example.com"
+            guard let raw = ProcessInfo.processInfo.environment["CLOUDFERRY_FAKE_ACCOUNT_EMAIL"], !raw.isEmpty else { return nil }
+            var fake: String? = raw
+            if raw.contains("=") {
+                fake = raw.split(separator: ",").compactMap { p -> String? in
+                    let kv = p.split(separator: "=", maxSplits: 1)
+                    return kv.count == 2 && String(kv[0]) == name ? String(kv[1]) : nil
+                }.first
+            }
+            guard let fake, !fake.isEmpty else { return nil }
             setAccountEmail(fake, for: name)
             return fake
         }
+        guard r.isDrive else { return nil }
         guard let (code, data) = await driveRequest(remote: name, "GET", "https://www.googleapis.com/drive/v3/about?fields=user(emailAddress,displayName)"),
               code == 200, let j = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let user = j["user"] as? [String: Any], let email = user["emailAddress"] as? String, !email.isEmpty else { return nil }
@@ -343,7 +354,7 @@ extension QueueEngine {
 
     /// Refresh emails for Drive remotes we haven't looked up this session (Remotes page, after connecting).
     func refreshAccountEmails(force: Bool = false) {
-        for r in remotes where r.isDrive && (force || !accountLookupsDone.contains(r.name)) {
+        for r in remotes where isGoogleAccount(r) && (force || !accountLookupsDone.contains(r.name)) {
             accountLookupsDone.insert(r.name)
             Task { await self.fetchAccountEmail(remote: r.name) }
         }
@@ -419,7 +430,9 @@ extension QueueEngine {
         for (i, r) in remotes.enumerated() {
             var line = "  remote\(i + 1): \(r.type)"
             if r.isDrive { line += r.usesOwnClient ? " · own key" : " · shared key" }
-            if r.name == defaultDestRemote { line += " · default destination" }
+            if r.name == defaultDestRemote.map(RemoteSpec.base) {
+                line += " · default destination" + (defaultDestRemote.flatMap(RemoteSpec.teamDrive) != nil ? " (Shared drive)" : "")
+            }
             out.append(line)
         }
         out.append("")

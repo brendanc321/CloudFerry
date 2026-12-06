@@ -539,4 +539,20 @@ func snapshotOnboardingFlows(engine: QueueEngine, dir: String) async {
         let vc = AddRemoteVC(engine: engine)
         await shoot(vc, "add2-cloud-bad-name", size: NSSize(width: 600, height: 500)) { vc.debugSubmitName("my:drive") }
     }
+    // Another Google account (shown when one is already connected): choose (same key / quick / own) and Connected
+    if engine.remotes.contains(where: { $0.isDrive }) {
+        let next = AddRemoteVC.uniqueDriveName(existing: engine.remotes.map(\.name))
+        do {
+            let vc = OnboardingVC(engine: engine, remote: next, start: .choose)
+            await shoot(vc, "acct1-add-choose", size: onboardSize) { vc.debugShow(.choose) }
+        }
+        do {
+            let vc = OnboardingVC(engine: engine, remote: next, start: .choose)
+            await shoot(vc, "acct2-add-choose-bottom", size: onboardSize, scrollToBottom: true) { vc.debugShow(.choose) }
+        }
+        do {
+            let vc = OnboardingVC(engine: engine, remote: next, start: .choose)
+            await shoot(vc, "acct3-add-connected", size: onboardSize) { vc.debugShow(.connected) }
+        }
+    }
 }

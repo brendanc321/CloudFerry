@@ -55,7 +55,7 @@ final class SpeedTestVC: NSViewController, Refreshable {
         targetPopup.removeAllItems()
         targetPopup.addItems(withTitles: engine.remotes.map { "\($0.name) · \($0.typeLabel)" })
         if let current, targetPopup.itemTitles.contains(current) { targetPopup.selectItem(withTitle: current) }
-        else if let d = engine.defaultDestRemote, let i = engine.remotes.firstIndex(where: { $0.name == d }) { targetPopup.selectItem(at: i) }
+        else if let d = engine.defaultDestRemote.map(RemoteSpec.base), let i = engine.remotes.firstIndex(where: { $0.name == d }) { targetPopup.selectItem(at: i) }
         runButton.isEnabled = !engine.remotes.isEmpty && engine.ready && !tester.running && engine.activeJob == nil
         runButton.toolTip = engine.activeJob != nil ? L("正在传输。先暂停队列再测速（测速要独占网络才准）。", "A transfer is running. Pause the queue to test (the test needs the line to itself).") : nil
         if engine.activeJob != nil && !tester.running {

@@ -20,7 +20,7 @@
   <img src="docs/screenshots/transfers-dark.png" width="880" alt="CloudFerry uploading to Google Drive at full speed with a live throughput monitor">
 </p>
 
-> **New in 1.4.0:** a guided first-run setup, card backups named by shoot, project and camera, back up just part of a card, a "safe to format" you can trust, uploads that pick up again when you re-insert a card, folder sizes in Browse, a live speed limit and Check for Updates. [See what's new](https://github.com/brendanc321/CloudFerry/releases/tag/v1.4.0).
+> **New in 1.5.0:** several Google accounts and company **Shared drives** side by side, an **Organize** page that finds duplicates, big files, junk and empty folders (everything goes to the Drive Trash first), a **photo & video viewer** with zoom, EXIF info, J/K/L playback, frame grabs and clip export, and Finder's right-click **Upload with CloudFerry**. Also fixes Browse's list view accepting only one drag until relaunch. [See what's new](https://github.com/brendanc321/CloudFerry/releases/tag/v1.5.0).
 
 ---
 
@@ -110,6 +110,9 @@ More detail: **[Getting started guide](docs/getting-started.md)** · **[Troubles
   - Space-bar Quick Look and video streaming;
   - drag & drop to upload, download or move;
   - folder sizes worked out for you, rename, new folder, Trash.
+- 👥 **Several Google accounts and Shared drives.** Personal and work accounts side by side, each with My Drive, its Shared drives and Shared with me. Back up straight into a company Shared drive.
+- 🧹 **Organize your Drive.** One scan finds duplicates, the biggest files, `.DS_Store`-style junk and empty folders, sorts loose photos into date folders and batch-renames. Nothing is deleted outright: it all goes to the Drive Trash first.
+- 🖼 **A real photo & video viewer.** Zoom to the original, filmstrip, camera and lens info; J/K/L, frame-by-frame, in/out points, clip export and frame grabs, streamed straight from Drive.
 - 🤝 **Sharing built in:**
   - Shared with me;
   - open any Google Drive link a friend sends you;
@@ -187,6 +190,42 @@ Anyone who moves **a lot of data** in or out of Google Drive:
 - Rename, new folder, Get Info, copy path, open in Google Drive on the web, move to Drive Trash.
 - Back / forward, clickable path bar, search, sort, keyboard shortcuts (⌘[ ⌘] ⌘↑ ⌘I ⇧⌘N ⌘⌫).
 
+### Several Google accounts & Shared drives (new in 1.5)
+- **One sidebar, every account.** Browse groups each Google account under its email or a nickname you choose (*Rename display name…*), with **My Drive**, its **Shared drives** and **Shared with me**. Other clouds are listed below.
+- **Add Google account…** connects another account (for example your company's Google Workspace) next to the first. It can reuse your own Google key, and it never changes your backup destination on its own.
+- **Shared drives everywhere:** browse, upload, share and preview inside them, and pick one as the destination for card backups, new transfers or the default backup folder. The 750 GB/day limit is still tracked per account.
+- **Safe moves between accounts:** dragging between two accounts (or between My Drive and a Shared drive) asks first and copies through the queue, because Google can't move files across accounts.
+
+<p align="center">
+  <img src="docs/screenshots/browse-accounts-dark.png" width="880" alt="CloudFerry Browse sidebar with two Google accounts, each with My Drive, Shared drives and Shared with me">
+</p>
+
+### Organize your Google Drive (new in 1.5)
+- **One scan, many answers.** Scan a whole drive, a Shared drive or one folder. CloudFerry only reads the file list (names, sizes, checksums); nothing is downloaded or changed.
+- **Storage overview:** account storage and trash, what kind of files take the space (video, photos, documents…) and the largest folders.
+- **Duplicates:** identical files found by checksum, grouped, with the space you'd get back. Keep the oldest, the newest or the one with the shortest path, then move the rest to the Trash.
+- **Large files, junk files (`.DS_Store`, `._*`, `Thumbs.db`…), empty folders:** review, then move to the Trash in one go.
+- **Sort by date:** move loose photos and videos into date folders (`2026.12.05`, `2026-12-05` or `2026/12`), using the photo's capture time when Drive has it.
+- **Batch rename** (also from Browse: select several items → *Rename N items…*): find & replace, prefix / suffix, numbering, dates, with a live preview. It never overwrites a file.
+- **Drive Trash:** see how much it uses, open it in the browser, or empty it (asks twice; this is the only permanent step).
+- Everything is re-checked right before it runs, skips files a transfer is using, and shows up in the logs.
+
+<p align="center">
+  <img src="docs/screenshots/organize-dark.png" width="760" alt="CloudFerry Organize page: storage overview, duplicates, large files, junk files and empty folders in Google Drive">
+</p>
+
+### Photo & video viewer (new in 1.5)
+- **Photos:** opens instantly from Drive's preview, then zoom (pinch, ⌘+ / ⌘−, double-click for 100%) and the original loads when you need the detail. Filmstrip of the folder, slideshow, rotate, full screen, and **star** files in Drive.
+- **Info panel (I):** size, dimensions, capture date, camera, lens, focal length, aperture, shutter, ISO and location; for videos: duration, resolution, frame rate, codec and bitrate.
+- **Video:** streams from Drive with scrubbing. **J / K / L** shuttle (2×, 4×), **← / →** one frame at a time, **I / O** to mark a range, **⌘E** to export just that clip, **⌘S** to save the current frame as a JPEG, playback speed, loop and timecode. Press **?** for every shortcut.
+- *Show only photos & videos* in Browse's "…" menu hides everything else.
+
+<p align="center">
+  <img src="docs/screenshots/viewer-photo-dark.png" width="430" alt="CloudFerry photo viewer with EXIF info panel and filmstrip">
+  &nbsp;
+  <img src="docs/screenshots/viewer-video-dark.png" width="430" alt="CloudFerry video viewer with timecode, in and out points, frame grab and clip export">
+</p>
+
 ### Sharing
 - **Shared with me:** browse, preview and download files others shared with you, and **upload into shared folders** you can edit.
 - **Open a Google Drive link:** paste a folder link to browse it, or a file link to download it.
@@ -195,7 +234,7 @@ Anyone who moves **a lot of data** in or out of Google Drive:
   - see who has access, remove them, copy the link.
 
 ### Backup & safety
-- **Drop a drive, it's on its way:** drag cards, folders or files onto the window or the Dock icon. Camera cards open the **Back up cards** window; other drives, folders and files are added to the queue.
+- **Drop a drive, it's on its way:** drag cards, folders or files onto the window or the Dock icon, or right-click them in Finder → **Services → Upload with CloudFerry** (new in 1.5). Camera cards open the **Back up cards** window; other drives, folders and files are added to the queue.
 - **A "safe to format" you can trust (new in 1.4).** It only appears when the **whole card** was backed up and the **latest check passed**. A failed check is always shown, and partial backups never get the badge. Records from older versions that had a failed check are corrected on first launch.
 - **Checks that don't get lost.** Every upload is checked against Drive (file list and sizes; a full hash compare is available too). Checks run one at a time in the background, with progress and Cancel, and pick up again after a relaunch. If the card isn't plugged in, the task says **Insert card to verify** and checks by itself when the card is back.
 - **Cards are recognised by identity, not by name (new in 1.4).** Pull a card mid-upload and the task waits for it ("Insert card 'Untitled' (64 GB)…"). Re-insert it, even at a different mount point, and it continues without re-sending finished files. A different card with the same name is never uploaded by mistake.
@@ -227,7 +266,8 @@ Anyone who moves **a lot of data** in or out of Google Drive:
   - a **6-step checklist for your own Google key**: each Google Cloud step has a button that opens the right page, and the downloaded `client_secret_….json` is picked up from Downloads automatically;
   - sign-in errors explained in plain words, each with a fix;
   - safe switching: a new sign-in goes to a temporary connection and only replaces the old one after a test passes. **Re-authorize…** keeps your own key and never quietly falls back to the shared one;
-  - the connected Google account is shown on each Drive.
+  - the connected Google account is shown on each Drive;
+  - **several accounts and their Shared drives** at once (see above).
 - **Any rclone remote:** Dropbox, OneDrive, S3, B2, R2, SFTP, WebDAV, pCloud, Box and more, via **Remotes → Add a cloud**. Cloud-to-cloud copies are supported too.
 
 ### App & updates (new in 1.4)
@@ -257,6 +297,9 @@ Anyone who moves **a lot of data** in or out of Google Drive:
 | Names card backups by shoot date, project and camera | ✅ | ❌ | ❌ | ⚠️ (scripts) |
 | Thumbnails, Quick Look and video streaming | ✅ | ✅ (via Finder) | ✅ | ❌ |
 | Shared with me, open links, manage sharing | ✅ | ⚠️ | ✅ | ⚠️ |
+| Several Google accounts and Shared drives side by side | ✅ | ✅ | ⚠️ (one account per tab) | ✅ |
+| Finds duplicates, big files, junk and empty folders, then trashes them safely | ✅ | ❌ | ⚠️ (storage page lists big files) | ⚠️ (`rclone dedupe`) |
+| Photo zoom with EXIF info, video J/K/L, frame grabs and clip export | ✅ | ⚠️ (via Quick Look) | ⚠️ (basic preview) | ❌ |
 | Works with 70+ other clouds | ✅ | ❌ | ❌ | ✅ |
 | No Terminal needed for Google Drive | ✅ | ✅ | ✅ | ❌ |
 | Free & open source | ✅ (MIT) | Free | Free | ✅ (MIT) |
@@ -310,6 +353,15 @@ The official app keeps a local cache of your Drive, which macOS often counts as 
 
 **How fast can I upload to Google Drive with my internet?**
 Try the [live speed check](https://brendanc321.github.io/cloudferry-site/#speedcheck). It measures one connection against many in parallel, recommends a CloudFerry preset, and estimates how long a card or a terabyte will take. Inside the app, **Speed test** measures your real speed to your own Drive.
+
+**Can I use two Google accounts, or my company's Shared drives, in one app?**
+Yes. In **Browse**, click **Add Google account…** and sign in with the other account (for example your company's Google Workspace). Each account shows its My Drive, its Shared drives and Shared with me, and any Shared drive can be a backup destination. Tip: if the browser signs you straight into your usual account, choose *Use another account* on Google's page or use a private window.
+
+**How do I find and delete duplicate files in Google Drive?**
+Open **Organize**, pick the account or folder and let it scan. Duplicates are matched by checksum, so only truly identical files are grouped. Choose which copy to keep and click *Move to Trash*: the others go to the Google Drive Trash, so you can still restore them. The same page finds large files, `.DS_Store`-style junk and empty folders.
+
+**Can I preview RAW photos or scrub through video in Google Drive without downloading?**
+Yes. Press Space in Browse. Photos open from Drive's preview and load the original only when you zoom in, with the camera, lens and exposure info in the side panel. Videos stream with frame-by-frame stepping, J/K/L shuttle, in/out points, clip export and frame grabs. Camera formats AVFoundation can't play (MXF, BRAW, R3D) show a poster and a Download button.
 
 **Does it mount Google Drive as a disk?**
 Not as a mounted volume. CloudFerry gives you a Finder-style window for Google Drive, with thumbnails, Quick Look, folder sizes and drag & drop, without syncing or caching anything on your disk.
@@ -406,6 +458,13 @@ Guides: [Getting started](docs/getting-started.md) · [Connect to Google Drive /
 - **共享功能齐全**：可以浏览「与我共享」，打开朋友发来的分享链接直接下载，也能把文件夹共享给别人。
 - **备份储存卡和移动硬盘**：一键把 SD 卡、SSD 备份到谷歌网盘，多卡排队整夜挂机，自动处理每天约 750 GB 的上传上限，传完逐个核对文件。
 - **其他云盘**：基于 rclone，同样支持 Dropbox、OneDrive、S3 等 70 多种云存储。
+
+**1.5 新功能**
+- **多个 Google 账号 + 共享云端硬盘**：个人和公司账号并排显示，每个账号下有「我的云端硬盘」、它的共享云端硬盘和「与我共享」；共享云端硬盘可以直接作为储存卡备份的目的地。账号可以起个好记的名字。
+- **整理网盘**：扫描一次，找出重复文件（按校验码比对）、最占空间的文件、`.DS_Store` 这类系统杂项和空文件夹；还能把照片和视频按日期归到文件夹里、批量重命名。删掉的东西一律先进 Google Drive 回收站，可以恢复。
+- **照片 / 视频查看器**：照片可以放大看原图，侧边显示相机、镜头、光圈、快门、ISO 和拍摄地点；视频支持 J/K/L 变速、逐帧、设入出点导出片段、保存当前画面。
+- **访达右键上传**：在访达里右键文件 →「服务 → Upload with CloudFerry」。
+- **修复**：浏览网盘的列表视图拖进一次文件之后，就拖不进去了，要重启 App 才行。
 
 **1.4 新功能**
 - **首次设置向导**：第一次打开会一步步带你连上 Google Drive，连上之前会真的测试一次，并显示连的是哪个 Google 账号。

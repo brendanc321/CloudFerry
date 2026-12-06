@@ -240,7 +240,7 @@ final class HelpVC: NSViewController {
             switch d.fix { case .openURL, .privacySettings: sym = "arrow.up.right"; case .ownKeyWizard: sym = "key"; default: sym = "arrow.triangle.2.circlepath" }
             return CFButton(title, style: .secondary, size: .small, symbol: sym) { [weak self] in
                 guard let self else { return }
-                let remote = self.engine.defaultDestRemote.flatMap { self.engine.remote(named: $0)?.isDrive == true ? $0 : nil }
+                let remote = self.engine.defaultDestRemote.map(RemoteSpec.base).flatMap { self.engine.remote(named: $0)?.isDrive == true ? $0 : nil }
                     ?? self.engine.remotes.first(where: { $0.isDrive })?.name
                 performGoogleFix(d.fix, from: self, engine: self.engine, remote: remote, retry: nil)
             }

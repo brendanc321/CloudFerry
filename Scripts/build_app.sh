@@ -66,8 +66,8 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
   <key>CFBundleExecutable</key><string>CloudFerry</string>
   <key>CFBundleIconFile</key><string>CloudFerry</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleVersion</key><string>16</string>
-  <key>CFBundleShortVersionString</key><string>1.4.0</string>
+  <key>CFBundleVersion</key><string>17</string>
+  <key>CFBundleShortVersionString</key><string>1.5.0</string>
   <key>CFBundleDocumentTypes</key>
   <array>
     <dict>
@@ -80,6 +80,16 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
         <string>public.volume</string>
         <string>public.item</string>
       </array>
+    </dict>
+  </array>
+  <key>NSServices</key>
+  <array>
+    <dict>
+      <key>NSMenuItem</key><dict><key>default</key><string>Upload with CloudFerry</string></dict>
+      <key>NSMessage</key><string>uploadWithCloudFerry</string>
+      <key>NSPortName</key><string>CloudFerry</string>
+      <key>NSRequiredContext</key><dict/>
+      <key>NSSendFileTypes</key><array><string>public.item</string></array>
     </dict>
   </array>
   <key>LSMinimumSystemVersion</key><string>13.0</string>

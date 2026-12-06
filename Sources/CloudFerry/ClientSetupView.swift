@@ -603,7 +603,8 @@ final class ClientSetupVC: NSViewController, NSTextFieldDelegate {
         if targetNames.isEmpty { targetNames = ["gdrive"] }
         remotePopup.removeAllItems()
         for n in targetNames { remotePopup.addItem(withTitle: drives.contains(n) ? n : n + L("（新建）", " (new)")) }
-        let want = preselect ?? (drives.contains(engine.defaultDestRemote ?? "") ? engine.defaultDestRemote : nil)
+        let dest = engine.defaultDestRemote.map(RemoteSpec.base)   // a Shared drive default belongs to its account
+        let want = preselect ?? (drives.contains(dest ?? "") ? dest : nil)
             ?? engine.remotes.first(where: { $0.isDrive && !$0.usesOwnClient })?.name
         if let want, let i = targetNames.firstIndex(of: want) { remotePopup.selectItem(at: i) }
     }

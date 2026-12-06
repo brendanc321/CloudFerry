@@ -2,13 +2,14 @@ import AppKit
 import Combine
 
 enum AppSection: String, CaseIterable {
-    case transfers, history, remotes, browse, speedtest, settings, log, help
+    case transfers, history, remotes, browse, organize, speedtest, settings, log, help
     var title: String {
         switch self {
         case .transfers: return L("传输队列", "Transfers")
         case .history: return L("历史记录", "History")
         case .remotes: return L("我的网盘", "Remotes")
         case .browse: return L("浏览网盘", "Browse")
+        case .organize: return L("整理网盘", "Organize")
         case .speedtest: return L("测速与推荐", "Speed test")
         case .settings: return L("上传设置", "Settings")
         case .log: return L("运行日志", "Logs")
@@ -21,6 +22,7 @@ enum AppSection: String, CaseIterable {
         case .history: return "clock.arrow.circlepath"
         case .remotes: return "cloud"
         case .browse: return "folder"
+        case .organize: return "wand.and.stars"
         case .speedtest: return "speedometer"
         case .settings: return "slider.horizontal.3"
         case .log: return "terminal"
@@ -29,7 +31,7 @@ enum AppSection: String, CaseIterable {
     }
     // 侧边栏分组
     static let groups: [(String, [AppSection])] = [
-        (L("备份", "BACKUP"), [.transfers, .history, .remotes, .browse]),
+        (L("备份", "BACKUP"), [.transfers, .history, .remotes, .browse, .organize]),
         (L("调优", "TUNING"), [.speedtest, .settings]),
         (L("系统", "SYSTEM"), [.log, .help]),
     ]
@@ -74,6 +76,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             NSApp.applicationIconImage = makeLogoImage(size: 512)
         }
         engine.loadIfNeeded()
+        // v1.5: Finder → right-click → Services → "Upload with CloudFerry" (NSServices in Info.plist)
+        NSApp.servicesProvider = self
+        NSUpdateDynamicServices()
         // Onboarding's "Choose…" for the backup folder uses the card-ingest Drive folder picker
         let eng = engine
         OnboardingVC.chooseFolderHook = { vc, remote, current, done in
@@ -120,6 +125,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         // Self-tests: update feed / version logic (UpdateChecker.swift), move-to-Applications decisions (AppMover.swift)
         if ProcessInfo.processInfo.environment["CLOUDFERRY_SELFTEST_UPDATE"] != nil { UpdateSelfTest.run(engine: engine) }
         if ProcessInfo.processInfo.environment["CLOUDFERRY_SELFTEST_MOVER"] != nil { AppMoverSelfTest.run(engine: engine) }
+        // Self-test: several Google accounts + Shared drives (Accounts.swift; no network)
+        if ProcessInfo.processInfo.environment["CLOUDFERRY_SELFTEST_ACCOUNTS"] != nil { AccountsSelfTest.run(engine: engine) }
         // Running from the disk image / a translocated copy: offer once to move into Applications (never in test runs)
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
             MainActor.assumeIsolated {
@@ -152,6 +159,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         a.addButton(withTitle: L("继续传输", "Keep transferring"))
         a.addButton(withTitle: L("退出", "Quit"))
         return a.runModal() == .alertSecondButtonReturn ? .terminateNow : .terminateCancel
+    }
+
+    /// Services menu entry (see NSServices in build_app.sh): the selected Finder items go the same way as
+    /// "Open With → CloudFerry" — cards open the card sheet, everything else asks where to back it up.
+    @objc func uploadWithCloudFerry(_ pboard: NSPasteboard, userData: String?, error: AutoreleasingUnsafeMutablePointer<NSString>) {
+        let urls = (pboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]) ?? []
+        guard !urls.isEmpty else {
+            error.pointee = L("没有可以上传的文件", "No files to upload") as NSString
+            return
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        application(NSApp, open: urls)
     }
 
     /// 把文件夹/储存卡拖到 Dock 图标上，或在访达里「打开方式 → CloudFerry」= 备份到默认网盘
@@ -216,7 +235,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         let a = NSAlert()
         a.messageText = L("备份 \(urls.count) 个项目到网盘？", "Back up \(urls.count) item(s)?")
         a.informativeText = urls.prefix(6).map { "• " + $0.lastPathComponent }.joined(separator: "\n")
-            + (urls.count > 6 ? "\n…" : "") + "\n\n→ \(remote):\(engine.defaultDestPath)"
+            + (urls.count > 6 ? "\n…" : "") + "\n\n→ \(engine.locationName(spec: remote)):\(engine.defaultDestPath)"
         a.addButton(withTitle: L("加入队列", "Add to queue"))
         a.addButton(withTitle: L("取消", "Cancel"))
         if a.runModal() == .alertFirstButtonReturn {
@@ -805,6 +824,7 @@ final class RootSplitVC: NSSplitViewController {
         case .history: return HistoryVC(engine: engine)
         case .remotes: return RemotesVC(engine: engine)
         case .browse: return BrowseVC(engine: engine)
+        case .organize: return OrganizerVC(engine: engine)
         case .speedtest: return SpeedTestVC(engine: engine)
         case .settings: return SettingsVC(engine: engine)
         case .log: return LogVC(engine: engine)

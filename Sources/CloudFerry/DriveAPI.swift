@@ -10,11 +10,17 @@ import QuickLookThumbnailing
 // MARK: - 浏览位置
 
 struct BrowseRoot: Equatable, Codable, Hashable {
-    enum Kind: String, Codable { case remote, sharedWithMe, link }
+    enum Kind: String, Codable { case remote, sharedWithMe, link, sharedDrive }
     var kind: Kind
     var remote: String          // rclone 配置里的网盘名，例如 gdrive
     var folderID: String? = nil // link：分享链接里的文件夹 ID
     var title: String
+    /// sharedDrive: the Shared drive's ID (optional, so prefs saved by older versions still decode)
+    var driveID: String? = nil
+
+    init(kind: Kind, remote: String, folderID: String? = nil, driveID: String? = nil, title: String) {
+        self.kind = kind; self.remote = remote; self.folderID = folderID; self.driveID = driveID; self.title = title
+    }
 
     /// 交给 rclone 的「网盘名」（可带连接参数），后面接 ":" 就是 fs
     var spec: String {
@@ -22,6 +28,7 @@ struct BrowseRoot: Equatable, Codable, Hashable {
         case .remote: return remote
         case .sharedWithMe: return "\(remote),shared_with_me=true"
         case .link: return "\(remote),root_folder_id=\(folderID ?? "")"
+        case .sharedDrive: return RemoteSpec.sharedDrive(remote: remote, id: driveID ?? "")
         }
     }
     var symbol: String {
@@ -29,6 +36,7 @@ struct BrowseRoot: Equatable, Codable, Hashable {
         case .remote: return "externaldrive.connected.to.line.below"
         case .sharedWithMe: return "person.2"
         case .link: return "link"
+        case .sharedDrive: return "person.3"
         }
     }
 
@@ -245,6 +253,7 @@ extension QueueEngine {
             case .remote: return "root"
             case .link: return root.folderID
             case .sharedWithMe: return nil
+            case .sharedDrive: return root.driveID   // a Shared drive's root folder has the drive's ID
             }
         }
         guard let client,
@@ -258,17 +267,17 @@ extension QueueEngine {
         guard remote(named: root.remote)?.isDrive == true else { return [:] }
         let query: String
         if let fid = await driveFolderID(root, path: path) {
-            query = "'\(fid)' in parents and trashed = false"
+            query = DriveQuery.childrenQuery(fid)
         } else if root.kind == .sharedWithMe && path.isEmpty {
             query = "sharedWithMe = true and trashed = false"
         } else { return [:] }
         var out: [String: DriveFileMeta] = [:]
         var pageToken: String? = nil
+        // Inside a Shared drive the listing must name the drive (corpora=drive&driveId=…)
+        let driveID = root.kind == .sharedDrive ? root.driveID : nil
         for _ in 0..<10 {
-            var url = "https://www.googleapis.com/drive/v3/files?pageSize=1000&supportsAllDrives=true&includeItemsFromAllDrives=true"
-                + "&q=" + Self.q(query)
-                + "&fields=" + Self.q("nextPageToken,files(id,thumbnailLink,videoMediaMetadata(durationMillis,width,height),imageMediaMetadata(width,height),webViewLink,shared,ownedByMe,owners(displayName))")
-            if let pageToken { url += "&pageToken=" + Self.q(pageToken) }
+            let url = DriveQuery.filesList(q: query, fields: "nextPageToken,files(id,thumbnailLink,videoMediaMetadata(durationMillis,width,height),imageMediaMetadata(width,height),webViewLink,shared,ownedByMe,owners(displayName))",
+                                           driveID: driveID, pageToken: pageToken)
             guard let (code, data) = await driveRequest(remote: root.remote, "GET", url), code == 200,
                   let j = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { break }
             for f in (j["files"] as? [[String: Any]]) ?? [] {

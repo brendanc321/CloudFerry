@@ -415,8 +415,9 @@ extension QueueEngine {
         let local = dests.filter { $0.hasPrefix("/") }
         if !local.isEmpty && local.count == dests.count {
             s.revealLocal = "/" + Self.commonPath(local)
-        } else if let first = dests.first(where: { !$0.hasPrefix("/") }), let r = remoteName(of: first) {
-            let paths = dests.filter { remoteName(of: $0) == r }.map { Self.pathPart(of: $0) }
+        } else if let first = dests.first(where: { !$0.hasPrefix("/") }), let r = RemoteSpec.of(fs: first) {
+            // The whole spec (a Shared drive is "gdrive,team_drive=…"), so "Show in CloudFerry" opens the right drive
+            let paths = dests.filter { RemoteSpec.of(fs: $0) == r }.map { Self.pathPart(of: $0) }
             s.revealRemote = r
             s.revealPath = Self.commonPath(paths)
             s.revealIsDrive = remote(named: r)?.isDrive ?? false
@@ -645,7 +646,7 @@ extension QueueEngine {
                                         userInfo: ["remote": remote, "path": path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))])
     }
     func postRevealInBrowse(fs: String) {
-        guard !fs.hasPrefix("/"), let r = remoteName(of: fs) else { return }
+        guard let r = RemoteSpec.of(fs: fs) else { return }
         postRevealInBrowse(remote: r, path: Self.pathPart(of: fs))
     }
 
@@ -717,8 +718,10 @@ extension QueueEngine {
     /// The Google remote the cap meter describes: the running upload's, else the default destination.
     var primaryCapRemote: String? {
         if let a = activeJob, let r = capWriteRemote(a), remote(named: r)?.isDrive ?? false { return r }
-        if let d = defaultDestRemote, remote(named: d)?.isDrive ?? true { return d }
-        return remotes.first(where: { $0.isDrive })?.name ?? defaultDestRemote
+        // The cap is per account: a Shared drive default ("gdrive,team_drive=…") counts toward its base remote
+        let d = defaultDestRemote.map(RemoteSpec.base)
+        if let d, remote(named: d)?.isDrive ?? true { return d }
+        return remotes.first(where: { $0.isDrive })?.name ?? d
     }
 
     /// Uploaded into the primary Google remote in the last 24 hours (the cap is rolling, not per calendar day).

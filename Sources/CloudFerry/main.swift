@@ -47,6 +47,11 @@ if !SingleInstance.acquire() {
     }
 }
 
+// CloudFerry remembers its own window frame and page; it doesn't use macOS window restoration. Without this, any
+// abnormal exit (a crash, a force quit) makes the next launch stop at "reopen windows?" before anything loads —
+// with transfers waiting behind an alert. Registration domain only: nothing is written to the user's preferences.
+UserDefaults.standard.register(defaults: ["ApplePersistenceIgnoreState": true, "NSQuitAlwaysKeepsWindows": false])
+
 MainActor.assumeIsolated {
     let app = NSApplication.shared
     let delegate = AppDelegate()

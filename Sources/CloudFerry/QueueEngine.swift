@@ -564,7 +564,8 @@ final class QueueEngine: ObservableObject {
                 }
             }
             self.remotes = list.sorted { $0.name < $1.name }
-            if defaultDestRemote == nil || !remotes.contains(where: { $0.name == defaultDestRemote }) {
+            // The default may be a Shared drive ("gdrive,team_drive=…"): it stays as long as its account exists
+            if defaultDestRemote == nil || !remotes.contains(where: { $0.name == RemoteSpec.base(defaultDestRemote ?? "") }) {
                 defaultDestRemote = remotes.first(where: { $0.isDrive })?.name ?? remotes.first?.name
             }
             addLog(.info, L("发现 \(list.count) 个网盘：", "Found \(list.count) remote(s): ") + list.map { $0.name }.joined(separator: ", "))
@@ -583,7 +584,8 @@ final class QueueEngine: ObservableObject {
         }
     }
 
-    func remote(named name: String) -> Remote? { remotes.first { $0.name == name } }
+    /// Accepts a plain name or a spec with connection parameters ("gdrive,team_drive=…" → the gdrive remote)
+    func remote(named name: String) -> Remote? { let b = RemoteSpec.base(name); return remotes.first { $0.name == b } }
     func remoteName(of fs: String) -> String? {
         guard !fs.hasPrefix("/"), let c = fs.firstIndex(of: ":") else { return nil }
         // 去掉连接参数：gdrive,shared_with_me=true: → gdrive
@@ -624,7 +626,7 @@ final class QueueEngine: ObservableObject {
             let destDir = Self.join(base, rel)
             var job = TransferJob(
                 sourceFs: url.path, sourceLabel: label,
-                destFs: "\(destRemote):" + destDir, destLabel: "\(destRemote): \(destDir)",
+                destFs: "\(destRemote):" + destDir, destLabel: destLabel(spec: destRemote, path: destDir),
                 direction: .upload, presetName: presetName ?? selectedPresetName, settings: override ?? settings)
             job.isSingleFile = single
             if onCard, let v = vol { bindCard(&job, volume: v) }
@@ -1624,11 +1626,13 @@ final class QueueEngine: ObservableObject {
         return f.isEmpty ? nil : f
     }
 
-    /// 若 Fs 是 Google Drive 远端，则用连接字符串注入后端参数（chunk_size 等）
+    /// 若 Fs 是 Google Drive 远端，则用连接字符串注入后端参数（chunk_size 等）。
+    /// `name` may already carry parameters (a Shared drive: "gdrive,team_drive=0AAA"); the lookup uses the base remote
+    /// and the parameters are appended → "gdrive,team_drive=0AAA,chunk_size=…:path".
     func fsWithBackendParams(_ base: String, settings s: TransferSettings) -> String {
         guard let colon = base.firstIndex(of: ":"), !base.hasPrefix("/") else { return base }  // 本地路径
         let name = String(base[..<colon])
-        guard let remote = remotes.first(where: { $0.name == name }), remote.isDrive else { return base }
+        guard let remote = remote(named: name), remote.isDrive else { return base }
         var params: [String] = []
         params.append("chunk_size=\(s.driveChunkSizeMiB)Mi")
         params.append("upload_cutoff=\(s.driveUploadCutoffMiB)Mi")
@@ -2120,7 +2124,10 @@ final class QueueEngine: ObservableObject {
     /// Google Drive 网页链接（只读取文件 ID，不会创建分享链接）
     func driveWebURL(remote: String, path: String, isDir: Bool) async -> URL? {
         let clean = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        if clean.isEmpty { return URL(string: "https://drive.google.com/drive/my-drive") }
+        if clean.isEmpty {
+            if let id = RemoteSpec.teamDrive(remote) { return URL(string: "https://drive.google.com/drive/folders/\(id)") }
+            return URL(string: "https://drive.google.com/drive/my-drive")
+        }
         guard let client,
               let r = try? await client.call("operations/stat", ["fs": "\(remote):", "remote": clean], timeout: 60),
               let item = r["item"] as? [String: Any], let id = item["ID"] as? String, !id.isEmpty else { return nil }
@@ -2133,8 +2140,9 @@ final class QueueEngine: ObservableObject {
         guard let name = remoteName(of: fs), remote(named: name)?.isDrive == true,
               let c = fs.firstIndex(of: ":") else { return }
         let path = String(fs[fs.index(after: c)...])
+        let spec = RemoteSpec.of(fs: fs) ?? name   // a Shared drive's paths only exist inside that drive
         Task { [weak self] in
-            if let url = await self?.driveWebURL(remote: name, path: path, isDir: true) {
+            if let url = await self?.driveWebURL(remote: spec, path: path, isDir: true) {
                 NSWorkspace.shared.open(url)
             } else {
                 self?.addLog(.warn, L("在网盘里找不到这个位置（可能还没开始传或已被删除）：", "Couldn't find this location in the cloud (not started yet, or deleted): ") + fs)
@@ -2196,8 +2204,9 @@ final class QueueEngine: ObservableObject {
         p.executableURL = URL(fileURLWithPath: rclonePath)
         p.arguments = ["config", "delete", name, "--config", configPath]
         try? p.run(); p.waitUntilExit()
-        if defaultDestRemote == name { defaultDestRemote = nil }
+        if let d = defaultDestRemote, RemoteSpec.base(d) == name { defaultDestRemote = nil }
         forgetAccountEmail(name)
+        forgetAccountExtras(name)
         addLog(.info, L("已删除网盘配置：", "Removed remote: ") + name)
         Task { await refreshRemotes() }
     }

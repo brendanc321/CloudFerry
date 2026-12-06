@@ -223,11 +223,11 @@ final class TransfersVC: NSViewController, Refreshable {
 
         destPopup.controlSize = .small
         destPopup.font = .systemFont(ofSize: 12)
-        destPopup.widthAnchor.constraint(equalToConstant: 170).isActive = true
+        destPopup.widthAnchor.constraint(equalToConstant: 210).isActive = true
         destPopup.onAction { [weak self] in
             guard let self else { return }
-            let i = destPopup.indexOfSelectedItem
-            engine.defaultDestRemote = i <= 0 ? nil : engine.remotes[safe: i - 1]?.name
+            // Any account's My Drive or one of its Shared drives ("gdrive2,team_drive=…")
+            engine.defaultDestRemote = destPopup.selectedSpec
             engine.scheduleSave()
         }
         // Destination folder: chosen in the cloud folder picker (no typing paths)
@@ -280,7 +280,7 @@ final class TransfersVC: NSViewController, Refreshable {
         pauseButton.isHidden = engine.jobs.allSatisfy { $0.status.isFinal }
         updateMetrics()
 
-        let key = engine.remotes.map { $0.name }.joined(separator: ",") + "|" + (engine.defaultDestRemote ?? "")
+        let key = engine.remotes.map { $0.name }.joined(separator: ",") + "|" + (engine.defaultDestRemote ?? "") + "|" + engine.accountsSignature
         if key != lastRemotesKey { lastRemotesKey = key; syncDestFields() }
 
         // 只在签名变化时重建（避免每秒重建整个界面 → 丝滑）
@@ -679,15 +679,8 @@ final class TransfersVC: NSViewController, Refreshable {
     }
 
     private func syncDestFields() {
-        destPopup.removeAllItems()
-        destPopup.addItem(withTitle: L("（未选择网盘）", "(no remote)"))
-        for r in engine.remotes { destPopup.addItem(withTitle: "\(r.name)  ·  \(r.typeLabel)") }
-        if let sel = engine.defaultDestRemote,
-           let idx = engine.remotes.firstIndex(where: { $0.name == sel }) {
-            destPopup.selectItem(at: idx + 1)
-        } else {
-            destPopup.selectItem(at: 0)
-        }
+        fillLocationPopup(destPopup, engine: engine, selected: engine.defaultDestRemote, noneTitle: L("（未选择网盘）", "(no remote)"))
+        destPopup.toolTip = engine.defaultDestRemote.map { engine.locationName(spec: $0) }
         let p = engine.defaultDestPath.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
         destFolder.setTitle(p.isEmpty ? L("根目录", "Root") : p)
     }

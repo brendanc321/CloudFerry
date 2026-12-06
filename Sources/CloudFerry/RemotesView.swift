@@ -30,16 +30,18 @@ final class RemotesVC: NSViewController, Refreshable {
         }
     }
     func refreshOnShow() {
-        Task { await engine.refreshRemotes(); engine.refreshAccountEmails() }
+        Task { await engine.refreshRemotes(); engine.refreshAccountEmails(); engine.refreshAllSharedDrives() }
         lastListSig = ""; lastBannerSig = ""; rebuildList()
     }
     private func add(_ v: NSView) { content.addArrangedSubview(v); pinWidth(v, to: content) }
 
     private func buildHeader() {
         let refresh = CFButton(L("刷新", "Refresh"), style: .secondary, symbol: "arrow.clockwise") { [weak self] in
-            Task { await self?.engine.refreshRemotes(); self?.engine.refreshAccountEmails(force: true) }
+            Task { await self?.engine.refreshRemotes(); self?.engine.refreshAccountEmails(force: true); self?.engine.refreshAllSharedDrives(force: true) }
         }
         let addBtn = CFButton(L("添加云盘", "Add a cloud"), style: .primary, symbol: "plus") { [weak self] in self?.openAdd() }
+        addBtn.toolTip = L("再连接一个 Google 账号（比如公司的 Google Workspace），或者 Dropbox、OneDrive、S3 等",
+                           "Connect another Google account (for example your company's Google Workspace), or Dropbox, OneDrive, S3 and more")
         add(pageHeader(L("我的网盘", "Remotes"),
                        subtitleText: L("已连接的云盘 · 支持 Google Drive、Dropbox、OneDrive、S3 等 70+ 种", "Connected clouds · Google Drive, Dropbox, OneDrive, S3 and 70+ more"),
                        actions: [refresh, addBtn]))
@@ -80,7 +82,7 @@ final class RemotesVC: NSViewController, Refreshable {
         let sig = String(describing: engine.remotes) + "|" + (engine.defaultDestRemote ?? "") + "|"
             + engine.quotas.sorted { $0.key < $1.key }.map { "\($0.key)=\(String(describing: $0.value))" }.joined(separator: ",")
             + "|" + engine.accountEmails.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: ",")
-            + "|\(Loc.current)"
+            + "|" + engine.accountsSignature + "|\(Loc.current)"
         guard sig != lastListSig else { return }
         lastListSig = sig
         rebuildBanner()
@@ -103,19 +105,51 @@ final class RemotesVC: NSViewController, Refreshable {
             let card = remoteCard(r)
             listBox.addArrangedSubview(card); pinWidth(card, to: listBox)
         }
+        // Another Google account (personal + company Workspace…): one clear button under the list
+        let more = CFButton(!engine.googleAccounts.isEmpty ? L("添加另一个 Google 账号…", "Add another Google account…")
+                                                                           : L("连接 Google Drive…", "Connect Google Drive…"),
+                            style: .plain, symbol: "plus.circle") { [weak self] in self?.openAdd() }
+        let note = captionLabel(L("比如公司的 Google Workspace：每个账号单独登录，浏览页里分开显示，各自有 750 GB/天的上传额度。",
+                                  "For example your company's Google Workspace: each account signs in separately, shows up separately in Browse and has its own 750 GB/day upload allowance."),
+                                color: .tertiaryLabelColor)
+        let row = vstack([more, note], spacing: 2)
+        listBox.addArrangedSubview(row)
     }
 
     private func remoteCard(_ r: Remote) -> NSView {
         let card = CardBox(title: nil)
-        let name = makeLabel(r.name); name.font = .systemFont(ofSize: 15, weight: .semibold)
+        // Display name (nickname / account email) as the title; the connection name stays visible next to it
+        let shown = engine.displayName(forRemote: r.name)
+        let name = makeLabel(shown); name.font = .systemFont(ofSize: 15, weight: .semibold)
+        name.lineBreakMode = .byTruncatingMiddle
+        name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         var titleRow: [NSView] = [name, Pill(r.typeLabel, tint: .secondaryLabelColor)]
-        if engine.defaultDestRemote == r.name { titleRow.append(Pill(L("默认目的地", "Default"), tint: Theme.accent, symbol: "star.fill")) }
+        if let d = engine.defaultDestRemote, RemoteSpec.base(d) == r.name {
+            let onDrive = RemoteSpec.teamDrive(d).map { engine.sharedDriveName(remote: r.name, id: $0) ?? L("共享云端硬盘", "Shared drive") }
+            titleRow.append(Pill(L("默认目的地", "Default") + (onDrive.map { " · " + $0 } ?? ""), tint: Theme.accent, symbol: "star.fill"))
+        }
         var infoViews: [NSView] = [hstack(titleRow, spacing: 8)]
-        if r.isDrive, let email = engine.accountEmail(for: r.name) {
+        var facts: [NSView] = []
+        if r.isDrive, let email = engine.accountEmail(for: r.name), email != shown {
             let e = makeLabel(email, color: .secondaryLabelColor); e.font = .systemFont(ofSize: 12.5)
             e.toolTip = L("这个连接登录的 Google 账号", "The Google account this connection is signed in to")
-            infoViews.append(hstack([symbolView("person.crop.circle", color: .secondaryLabelColor, size: 12)!, e], spacing: 5))
+            facts.append(hstack([symbolView("person.crop.circle", color: .secondaryLabelColor, size: 12)!, e], spacing: 5))
         }
+        if shown != r.name {
+            let c = makeLabel(r.name, color: .tertiaryLabelColor, mono: true); c.font = Theme.mono(11.5)
+            c.toolTip = L("连接名称（rclone 里的名字）", "Connection name (its name in rclone)")
+            facts.append(hstack([symbolView("link", color: .tertiaryLabelColor, size: 11)!, c], spacing: 5))
+        }
+        if engine.isGoogleAccount(r) {
+            let n = engine.sharedDrives(for: r.name).count
+            let t = makeLabel(n == 0 ? L("没有共享云端硬盘", "No Shared drives") : L("\(n) 个共享云端硬盘", n == 1 ? "1 Shared drive" : "\(n) Shared drives"),
+                              color: .secondaryLabelColor)
+            t.font = Typo.number(12)
+            t.toolTip = L("公司 / 团队的共享云端硬盘（Google Workspace）。在「浏览网盘」里这个账号下面打开，也可以选作备份目的地。",
+                          "Your company / team Shared drives (Google Workspace). Open them under this account in Browse, or pick one as a backup destination.")
+            facts.append(hstack([symbolView("person.3", color: .secondaryLabelColor, size: 11)!, t], spacing: 5))
+        }
+        if !facts.isEmpty { infoViews.append(hstack(facts, spacing: 14)) }
 
         // Usage
         if let q = engine.quotas[r.name], let total = q.total, let used = q.used, total > 0 {
@@ -144,13 +178,20 @@ final class RemotesVC: NSViewController, Refreshable {
                 let a = MenuAction(act); it.target = a; it.representedObject = a
                 it.image = NSImage(systemSymbolName: sym, accessibilityDescription: nil); m.addItem(it)
             }
+            item(L("重命名显示名称…", "Rename display name…"), "pencil") { [weak self] in
+                guard let self else { return }
+                promptAccountNickname(engine: self.engine, remote: r.name, window: self.view.window)
+            }
             if r.isDrive {
+                item(L("刷新共享云端硬盘", "Refresh shared drives"), "person.3") { [weak self] in
+                    Task { await self?.engine.refreshSharedDrives(remote: r.name, force: true) }
+                }
                 item(L("重新登录…", "Sign in again…"), "arrow.triangle.2.circlepath") { [weak self] in self?.openReauthorize(r.name) }
                 if r.usesOwnClient {
                     item(L("换一个通道…", "Use a different key…"), "key") { [weak self] in self?.openClientSetup(r.name) }
                 }
             }
-            if self.engine.defaultDestRemote != r.name {
+            if self.engine.defaultDestRemote != r.name {   // (a Shared drive of it may be the default: this picks My Drive)
                 item(L("设为默认备份目的地", "Set as default destination"), "star") { [weak self] in self?.engine.defaultDestRemote = r.name; self?.engine.scheduleSave(); self?.rebuildList() }
             }
             m.addItem(.separator())
@@ -269,17 +310,23 @@ final class AddRemoteVC: NSViewController {
         let t = makeLabel(L("添加云盘", "Add a cloud"), multiline: true); t.font = .systemFont(ofSize: 22, weight: .heavy)
         add(t, after: 16)
 
-        // Google Drive
+        // Google Drive (a second one: another account, e.g. the company's Google Workspace)
+        let another = engine.remotes.contains { $0.isDrive }
         let drive = CardBox(title: nil)
-        let dt = makeLabel("Google Drive"); dt.font = .systemFont(ofSize: 15, weight: .semibold)
-        let dd = wrapLabel(L("在浏览器里登录 Google。可以用 rclone 公用通道快速开始，也可以用你自己的 Google 通道（大量备份推荐）。",
-                             "Sign in to Google in your browser. Start quickly with rclone's shared key, or use your own Google key (recommended for big backups)."),
+        let dt = makeLabel(another ? L("另一个 Google 账号", "Another Google account") : "Google Drive", multiline: true)
+        dt.font = .systemFont(ofSize: 15, weight: .semibold)
+        let dd = wrapLabel(another
+            ? L("比如公司的 Google Workspace。浏览器会打开 Google 登录页：在那里选另一个账号（或「使用其他账号」）。如果浏览器直接用了你平时的账号，先在浏览器里退出 Google 再试。原来的账号和备份都不变。",
+                "For example your company's Google Workspace. Your browser opens Google's sign-in page: pick the other account there (or “Use another account”). If the browser signs in with your usual account automatically, sign out of Google there first. Your current account and backups stay as they are.")
+            : L("在浏览器里登录 Google。可以用 rclone 公用通道快速开始，也可以用你自己的 Google 通道（大量备份推荐）。",
+                "Sign in to Google in your browser. Start quickly with rclone's shared key, or use your own Google key (recommended for big backups)."),
                            font: Typo.caption, color: .secondaryLabelColor)
-        let go = CFButton(L("设置 Google Drive…", "Set Up Google Drive…"), style: .primary, size: .small, symbol: "arrow.right") { [weak self] in self?.setUpDrive() }
+        let go = CFButton(another ? L("添加 Google 账号…", "Add Google account…") : L("设置 Google Drive…", "Set Up Google Drive…"),
+                          style: .primary, size: .small, symbol: "arrow.right") { [weak self] in self?.setUpDrive() }
         go.keyEquivalent = "\r"
         let col = vstack([dt, dd, go], spacing: 3)
         col.setCustomSpacing(10, after: dd)
-        dd.widthAnchor.constraint(equalTo: col.widthAnchor).isActive = true
+        for v in [dt, dd] { v.widthAnchor.constraint(equalTo: col.widthAnchor).isActive = true }
         drive.addRow(fillRow([iconTile("externaldrive.badge.icloud", size: 40), col], fill: col, alignment: .top))
         drive.addDivider()
         let adv = CFButton(L("高级", "Advanced"), style: .plain, size: .small, symbol: advancedOpen ? "chevron.down" : "chevron.right") { [weak self] in

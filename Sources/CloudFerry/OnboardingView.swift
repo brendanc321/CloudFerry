@@ -502,6 +502,14 @@ final class OnboardingVC: NSViewController {
     /// The account email the Connected / Ready step shows (re-render only when it changes)
     private var shownEmail: String?
     private var advancedOpen = false
+    /// Adding another Google account (a new connection name while one is already connected): the sign-in doesn't
+    /// take over the default backup destination, and Connected offers Done / "Back up here by default".
+    let addingAccount: Bool
+    /// An account on the user's own key whose key a new account can reuse ("Use the same Google key")
+    private let sameKeySource: String?
+    private var useSameKey = false
+    private var signInSameKey = false
+    private var savedDefault: (remote: String?, path: String)?
 
     private var railHost = NSView()
     private var langHost = NSStackView()
@@ -521,6 +529,11 @@ final class OnboardingVC: NSViewController {
         self.remoteName = remote.flatMap { QueueEngine.validRemoteName($0) } ?? drive?.name ?? "gdrive"
         self.pendingURLs = urls
         self.step = start
+        let adding = engine.remote(named: self.remoteName) == nil && engine.remotes.contains(where: { $0.isDrive })
+        self.addingAccount = adding
+        let own = engine.ownKeyDriveRemotes
+        self.sameKeySource = adding ? (own.first { $0.name == engine.defaultDestRemote.map(RemoteSpec.base) } ?? own.first)?.name : nil
+        self.useSameKey = adding && self.sameKeySource != nil
         let dest = engine.defaultDestPath.trimmingCharacters(in: .whitespaces)
         self.folder = dest.isEmpty ? "CloudFerry-Backup" : dest
         super.init(nibName: nil, bundle: nil)
@@ -709,8 +722,25 @@ final class OnboardingVC: NSViewController {
     private func buildChoose() {
         let existing = targetRemote
         let existingOwn = existing?.usesOwnClient == true
-        titleBlock(L("用哪种方式连接 Google？", "How should CloudFerry connect to Google?"),
-                   L("两种方式文件都存在你自己的 Google Drive 里，只有你能看到。", "Either way your files go to your own Google Drive, and only you can see them."))
+        if addingAccount {
+            titleBlock(L("添加另一个 Google 账号", "Add another Google account"),
+                       L("比如公司的 Google Workspace。原来的账号和它的备份都不变；新账号在「浏览网盘」里单独显示，也有自己的 750 GB/天额度。",
+                         "For example your company's Google Workspace. Your current account and its backups stay as they are; the new one shows up on its own in Browse with its own 750 GB/day allowance."))
+        } else {
+            titleBlock(L("用哪种方式连接 Google？", "How should CloudFerry connect to Google?"),
+                       L("两种方式文件都存在你自己的 Google Drive 里，只有你能看到。", "Either way your files go to your own Google Drive, and only you can see them."))
+        }
+        var same: OptionCard?
+        if let src = sameKeySource {
+            let c = OptionCard(title: L("用同一个 Google 通道", "Use the same Google key"),
+                               tag: L("推荐 · 约 1 分钟", "RECOMMENDED · ≈ 1 MIN"), tagTint: Theme.accent,
+                               body: L("沿用「\(engine.displayName(forRemote: src))」已经在用的你自己的通道，不用再设置，直接登录另一个账号。",
+                                       "Reuses the key of your own that “\(engine.displayName(forRemote: src))” already uses — nothing to set up, just sign in with the other account."),
+                               facts: [L("一个通道可以登录任意 Google 账号", "One key works for any Google account"),
+                                       L("公司账号的管理员可能需要先允许这个应用", "A company admin may need to allow the app first")])
+            same = c
+            add(c, spacingAfter: 10)
+        }
         let quick = OptionCard(
             title: existingOwn ? L("换回 rclone 公用通道", "Switch to rclone's shared key") : L("快速开始", "Quick start"),
             tag: L("约 1 分钟", "≈ 1 MIN"), tagTint: .secondaryLabelColor,
@@ -721,7 +751,8 @@ final class OnboardingVC: NSViewController {
                                        L("以后随时可以换成自己的通道", "You can switch to your own key any time")])
         let own = OptionCard(
             title: existingOwn ? L("用你自己的通道重新登录", "Sign in again with your own key") : L("你自己的 Google 通道", "Your own Google key"),
-            tag: L("大量备份推荐 · 约 5 分钟", "RECOMMENDED FOR BIG BACKUPS · ≈ 5 MIN"), tagTint: Theme.accent,
+            tag: sameKeySource != nil ? L("新建一个通道 · 约 5 分钟", "A NEW KEY · ≈ 5 MIN") : L("大量备份推荐 · 约 5 分钟", "RECOMMENDED FOR BIG BACKUPS · ≈ 5 MIN"),
+            tagTint: sameKeySource != nil ? .secondaryLabelColor : Theme.accent,
             body: existingOwn
                 ? L("沿用「\(remoteName)」现在的通道，重新登录一次。", "Keeps the key “\(remoteName)” uses now and signs in again.")
                 : L("跟着清单在 Google Cloud 里免费建一个通道。只有你在用，上传又快又稳。",
@@ -730,15 +761,30 @@ final class OnboardingVC: NSViewController {
                                        L("缩略图、共享等功能也更顺畅", "Thumbnails and sharing work best with it")])
         // A connection on its own key defaults to "Sign in again with your own key": Return never moves it to the shared key
         if !keyChoiceMade { useOwnKey = existingOwn }
-        quick.isSelected = !useOwnKey; own.isSelected = useOwnKey
-        quick.onSelect = { [weak self, weak quick, weak own] in self?.useOwnKey = false; self?.keyChoiceMade = true; quick?.isSelected = true; own?.isSelected = false }
-        own.onSelect = { [weak self, weak quick, weak own] in self?.useOwnKey = true; self?.keyChoiceMade = true; quick?.isSelected = false; own?.isSelected = true }
+        let sameOn = same != nil && useSameKey
+        quick.isSelected = !useOwnKey && !sameOn; own.isSelected = useOwnKey && !sameOn; same?.isSelected = sameOn
+        quick.onSelect = { [weak self, weak quick, weak own, weak same] in
+            self?.useOwnKey = false; self?.useSameKey = false; self?.keyChoiceMade = true
+            quick?.isSelected = true; own?.isSelected = false; same?.isSelected = false
+        }
+        own.onSelect = { [weak self, weak quick, weak own, weak same] in
+            self?.useOwnKey = true; self?.useSameKey = false; self?.keyChoiceMade = true
+            quick?.isSelected = false; own?.isSelected = true; same?.isSelected = false
+        }
+        same?.onSelect = { [weak self, weak quick, weak own, weak same] in
+            self?.useSameKey = true; self?.useOwnKey = false; self?.keyChoiceMade = true
+            quick?.isSelected = false; own?.isSelected = false; same?.isSelected = true
+        }
         add(quick, spacingAfter: 10)
         add(own, spacingAfter: 18)
 
         let ic = symbolView("person.2", color: .secondaryLabelColor, size: 12)!
-        let warn = wrapLabel(L("浏览器里登录了好几个 Google 账号？Google 让你选账号时，选你要备份到的那个网盘所属的账号。",
-                               "Signed in to several Google accounts in your browser? When Google asks, pick the account whose Drive you want to back up to."),
+        // rclone's Google sign-in can't make Google show its account chooser, so say what to do instead
+        let warn = wrapLabel(addingAccount
+            ? L("浏览器会打开 Google 登录页，请在那里选择另一个账号（或点「使用其他账号」）。CloudFerry 没法强制 Google 弹出选账号的页面：如果它直接用了你平时的账号，先在浏览器里退出 Google，或者把登录链接拷贝到无痕窗口再登录。",
+                "Your browser opens Google's sign-in page: choose the other account there (or click “Use another account”). CloudFerry can't make Google show its account chooser, so if it signs in with your usual account automatically, sign out of Google in the browser first, or copy the sign-in link into a private window.")
+            : L("浏览器里登录了好几个 Google 账号？Google 让你选账号时，选你要备份到的那个网盘所属的账号。",
+                "Signed in to several Google accounts in your browser? When Google asks, pick the account whose Drive you want to back up to."),
                              font: Typo.caption, color: .secondaryLabelColor)
         add(hstack([ic, warn], spacing: 8, alignment: .firstBaseline), spacingAfter: 12)
 
@@ -757,7 +803,10 @@ final class OnboardingVC: NSViewController {
                                         "Only matters if you connect more than one Google account. An existing name is signed in again, not replaced."),
                              control: nameField))
         }
-        let back = CFButton(L("返回", "Back"), style: .secondary) { [weak self] in self?.go(.welcome) }
+        // Adding an account starts here (no Welcome to go back to): the left button closes the sheet
+        let back = addingAccount
+            ? CFButton(L("取消", "Cancel"), style: .secondary) { [weak self] in self.map { $0.dismiss($0) } }
+            : CFButton(L("返回", "Back"), style: .secondary) { [weak self] in self?.go(.welcome) }
         let next = CFButton(L("继续", "Continue"), style: .primary, size: .large, symbol: "arrow.right") { [weak self] in self?.continueFromChoose() }
         next.keyEquivalent = "\r"
         setFooter(left: [back], right: [next])
@@ -782,7 +831,9 @@ final class OnboardingVC: NSViewController {
             a.beginSheetModal(for: view.window!) { _ in }
             return
         }
-        if useOwnKey {
+        if useSameKey, sameKeySource != nil, targetRemote == nil {
+            startSignIn(reauthorize: false, sameKey: true)
+        } else if useOwnKey {
             if targetRemote?.usesOwnClient == true { startSignIn(reauthorize: true); return }
             openOwnKeyWizard()
         } else {
@@ -790,14 +841,29 @@ final class OnboardingVC: NSViewController {
         }
     }
 
+    /// Adding an account: remember where backups go now, and put it back after the sign-in
+    /// (a successful sign-in makes the new connection the default; the user decides that on Connected)
+    private func rememberDefaultIfAdding() {
+        guard addingAccount, savedDefault == nil else { return }
+        savedDefault = (engine.defaultDestRemote, engine.defaultDestPath)
+    }
+    private func restoreDefaultIfAdding() {
+        guard addingAccount, let saved = savedDefault, let r = saved.remote, engine.remote(named: r) != nil else { return }
+        engine.defaultDestRemote = r
+        engine.defaultDestPath = saved.path
+        engine.scheduleSave()
+    }
+
     /// "Use your own Google key" on top of this sheet; when it connects, the flow carries on from Connected
     private func openOwnKeyWizard() {
+        rememberDefaultIfAdding()
         let wiz = ClientSetupVC(engine: engine, preselect: remoteName)
         wiz.onConnected = { [weak self] name in self?.ownKeyConnected(name) }
         presentAsSheet(wiz)
     }
 
     private func ownKeyConnected(_ name: String) {
+        restoreDefaultIfAdding()
         remoteName = name
         connectedDetail = engine.lastConnectDetail
         signInOwnKey = true
@@ -808,17 +874,21 @@ final class OnboardingVC: NSViewController {
 
     // MARK: Sign in
 
-    private func startSignIn(reauthorize: Bool) {
+    private func startSignIn(reauthorize: Bool, sameKey: Bool = false) {
         signInFailed = nil
         startedSignIn = true
         lastSignInReauthorize = reauthorize
+        signInSameKey = sameKey
+        rememberDefaultIfAdding()
         let existing = targetRemote
-        signInOwnKey = reauthorize ? (existing?.usesOwnClient ?? false) : false
+        signInOwnKey = sameKey || (reauthorize ? (existing?.usesOwnClient ?? false) : false)
         go(.signIn)
         // A refusal (another sign-in running, a transfer using this connection) calls `done` right away,
         // which shows the reason on the failure screen.
         let done: (Bool) -> Void = { [weak self] ok in self?.signInFinished(ok) }
-        if reauthorize {
+        if sameKey, let src = sameKeySource {
+            engine.connectWithSameKey(as: src, name: remoteName, owner: self, completion: done)
+        } else if reauthorize {
             engine.reauthorize(remote: remoteName, owner: self, completion: done)
         } else {
             // Moving an own-key remote to the shared key only happens because the user picked that card explicitly
@@ -829,6 +899,7 @@ final class OnboardingVC: NSViewController {
 
     private func signInFinished(_ ok: Bool) {
         startedSignIn = false
+        if ok { restoreDefaultIfAdding() }
         if ok {
             connectedDetail = engine.lastConnectDetail
             go(.connected)
@@ -920,13 +991,16 @@ final class OnboardingVC: NSViewController {
     /// Repeats the user's last choice (e.g. an own-key remote the user chose to move to the shared key stays that way)
     private func retrySignIn() {
         signInFailed = nil
-        startSignIn(reauthorize: lastSignInReauthorize)
+        // Once the new connection exists (e.g. signed in but the test failed), "again" means signing it in again
+        startSignIn(reauthorize: lastSignInReauthorize || (signInSameKey && targetRemote != nil),
+                    sameKey: signInSameKey && targetRemote == nil)
     }
 
     private func testAgain(_ remote: String) {
         Task { @MainActor in
             let r = await engine.retestConnection(remote: remote)
             if r.ok {
+                self.restoreDefaultIfAdding()
                 self.remoteName = remote
                 self.connectedDetail = r.message
                 self.signInFailed = nil
@@ -958,8 +1032,15 @@ final class OnboardingVC: NSViewController {
     private func buildConnected() {
         let check = symbolView("checkmark.circle.fill", color: Theme.accent, size: 40)!
         add(hstack([check, flexibleSpacer()]), spacingAfter: 12)
-        titleBlock(L("已连接 Google Drive", "Connected to Google Drive"),
-                   L("CloudFerry 现在可以备份到这个 Google Drive 了。", "CloudFerry can now back up to this Google Drive."))
+        if addingAccount {
+            let now = engine.defaultDestRemote.map { engine.locationName(spec: $0) + ":" + (engine.defaultDestPath.isEmpty ? "/" : engine.defaultDestPath) }
+            titleBlock(L("已添加这个 Google 账号", "Google account added"),
+                       L("它在「浏览网盘」里单独显示（包括它的共享云端硬盘）。", "It shows up on its own in Browse, with its Shared drives.")
+                       + (now.map { L("备份仍然传到 \($0)。", " Backups still go to \($0).") } ?? ""))
+        } else {
+            titleBlock(L("已连接 Google Drive", "Connected to Google Drive"),
+                       L("CloudFerry 现在可以备份到这个 Google Drive 了。", "CloudFerry can now back up to this Google Drive."))
+        }
         let r = targetRemote
         let card = CardBox(title: nil)
         let email = engine.accountEmail(for: remoteName)
@@ -978,9 +1059,38 @@ final class OnboardingVC: NSViewController {
                                    trailing: [symbolView("checkmark", color: .systemGreen, size: 12)!]))
         }
         add(card)
+        // Signed in to the same Google account as an existing connection: almost certainly the wrong account
+        if addingAccount, let dup = engine.duplicateAccount(of: remoteName) {
+            let again = CFButton(L("用另一个账号重新登录", "Sign in with another account"), style: .primary, size: .small) { [weak self] in self?.notYou() }
+            add(diagnosisCard(title: L("这和「\(engine.displayName(forRemote: dup))」是同一个 Google 账号", "This is the same Google account as “\(engine.displayName(forRemote: dup))”"),
+                              detail: L("想添加公司账号的话，重新登录，在 Google 页面上选另一个账号。", "To add your company account, sign in again and pick the other account on Google's page."),
+                              raw: nil, buttons: [again]), spacingAfter: 0)
+            bodyStack.setCustomSpacing(14, after: card)
+        }
+        if addingAccount {
+            let makeDefault = CFButton(L("以后备份到这个账号…", "Back up here by default…"), style: .secondary) { [weak self] in self?.go(.folder) }
+            makeDefault.toolTip = L("把以后的备份（包括储存卡）改传到这个账号；也可以在备份窗口里随时选别的账号或共享云端硬盘。",
+                                    "Send future backups (cards too) to this account; you can also pick any account or Shared drive in the backup window.")
+            let done = CFButton(L("完成", "Done"), style: .primary, size: .large, symbol: "checkmark") { [weak self] in self?.finishAdding() }
+            done.keyEquivalent = "\r"
+            setFooter(left: [], right: [makeDefault, done])
+            return
+        }
         let next = CFButton(L("继续", "Continue"), style: .primary, size: .large, symbol: "arrow.right") { [weak self] in self?.go(.folder) }
         next.keyEquivalent = "\r"
         setFooter(left: [], right: [next])
+    }
+
+    /// Added another account and kept the default destination: close and show the new account in Browse
+    private func finishAdding() {
+        restoreDefaultIfAdding()
+        let name = remoteName
+        dismiss(self)
+        if engine.remote(named: name) != nil {
+            DispatchQueue.main.async {
+                NotificationCenter.default.post(name: .cfRevealInBrowse, object: nil, userInfo: ["remote": name, "path": ""])
+            }
+        }
     }
 
     private func summaryRow(_ title: String, value: String, mono: Bool, trailing: [NSView] = []) -> NSView {
@@ -1110,6 +1220,7 @@ final class OnboardingVC: NSViewController {
         signInView?.debugShow(elapsed: elapsed, url: URL(string: "http://127.0.0.1:53682/auth?state=Xk3fQ9snapshotDemo"))
     }
     func debugSetAdvanced(_ open: Bool) { advancedOpen = open; render(animated: false) }
+    var debugUsesSameKey: Bool { useSameKey && sameKeySource != nil }
     var debugUsesOwnKey: Bool { useOwnKey }
     func debugSelectOwnKey(_ own: Bool) { useOwnKey = own; keyChoiceMade = true; render(animated: false) }
     /// Snapshot hook: a sign-in that ended without a recognised error (Cancel, page closed)

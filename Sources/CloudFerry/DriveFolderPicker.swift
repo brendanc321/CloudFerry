@@ -49,13 +49,17 @@ final class DriveFolderPicker: NSViewController, NSOutlineViewDataSource, NSOutl
     required init?(coder: NSCoder) { fatalError() }
 
     var selectedPath: String { (outline.item(atRow: outline.selectedRow) as? Node)?.path ?? root.path }
+    /// What the top of the tree is called (see QueueEngine.locationName)
+    private var rootName: String { engine.locationName(spec: remote) }
 
     override func loadView() {
         let v = NSView(frame: NSRect(x: 0, y: 0, width: 520, height: 470))
         v.wantsLayer = true
 
         let title = makeLabel(L("选择网盘文件夹", "Choose a cloud folder"), size: 15, weight: .semibold)
-        let remotePill = Pill(remote + ":", tint: Theme.accent, symbol: "externaldrive.connected.to.line.below")
+        // The account's display name (nickname / email) or "Shared drive · account", not "gdrive2,team_drive=…:"
+        let remotePill = Pill(rootName, tint: Theme.accent, symbol: RemoteSpec.teamDrive(remote) != nil ? "person.3" : "externaldrive.connected.to.line.below")
+        remotePill.toolTip = remote + ":"
         let header = hstack([title, flexibleSpacer(), remotePill], spacing: 8)
 
         // Recent picks as chips
@@ -190,7 +194,7 @@ final class DriveFolderPicker: NSViewController, NSOutlineViewDataSource, NSOutl
 
     private func updatePath() {
         let p = selectedPath
-        pathLabel.stringValue = "\(remote):" + (p.isEmpty ? "" : p + "/")
+        pathLabel.stringValue = "\(rootName):" + (p.isEmpty ? "" : p + "/")
     }
 
     // MARK: Actions
@@ -204,7 +208,7 @@ final class DriveFolderPicker: NSViewController, NSOutlineViewDataSource, NSOutl
         let parentPath = selectedPath
         let a = NSAlert()
         a.messageText = L("新建文件夹", "New Folder")
-        a.informativeText = L("新建在：", "Inside: ") + "\(remote):" + parentPath
+        a.informativeText = L("新建在：", "Inside: ") + "\(rootName):" + parentPath
         let tf = NSTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 24))
         tf.placeholderString = L("文件夹名称", "Folder name")
         a.accessoryView = tf
@@ -293,7 +297,7 @@ final class DriveFolderPicker: NSViewController, NSOutlineViewDataSource, NSOutl
         let isRoot = n === root
         cell.imageView?.image = NSImage(systemSymbolName: isRoot ? "externaldrive.fill" : "folder.fill", accessibilityDescription: nil)
         cell.imageView?.contentTintColor = isRoot ? .secondaryLabelColor : Theme.accent
-        cell.textField?.stringValue = isRoot ? remote + ":" : n.name
+        cell.textField?.stringValue = isRoot ? rootName : n.name
         cell.textField?.textColor = .labelColor
         if n.loading { cell.textField?.stringValue += "  …" }
         return cell

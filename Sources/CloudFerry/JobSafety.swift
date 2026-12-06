@@ -520,7 +520,7 @@ extension QueueEngine {
         if let problem = destinationProblem(fs, for: jobs[i]) { return problem }
         jobs[i].destFs = fs
         if let c = fs.firstIndex(of: ":"), !fs.hasPrefix("/") {
-            jobs[i].destLabel = String(fs[..<c]) + ": " + String(fs[fs.index(after: c)...])
+            jobs[i].destLabel = destLabel(spec: String(fs[..<c]), path: String(fs[fs.index(after: c)...]))
         } else { jobs[i].destLabel = fs }
         jobs[i].status = .queued; jobs[i].error = nil; jobs[i].errorKind = nil; jobs[i].failedFiles = nil
         jobs[i].autoRetries = nil; jobs[i].resumeAfter = nil

@@ -40,6 +40,16 @@ enum CommandPalette {
                     engine.backupAllExternal()
                 }
             },
+            // Organize (v1.5)
+            PaletteCommand(title: L("查找重复文件", "Find duplicate files"), subtitle: L("整理网盘", "Organize"), symbol: "doc.on.doc") {
+                root.selectSection(.organize); (root.currentVC as? OrganizerVC)?.paletteOpen(.duplicates)
+            },
+            PaletteCommand(title: L("查找大文件", "Find large files"), subtitle: L("整理网盘", "Organize"), symbol: "arrow.up.right.and.arrow.down.left.rectangle") {
+                root.selectSection(.organize); (root.currentVC as? OrganizerVC)?.paletteOpen(.large)
+            },
+            PaletteCommand(title: L("按日期归类照片和视频…", "Sort photos & videos by date…"), subtitle: L("整理网盘", "Organize"), symbol: "calendar") {
+                root.selectSection(.organize); (root.currentVC as? OrganizerVC)?.paletteOpen(.sortByDate)
+            },
             PaletteCommand(title: L("切换语言 中 / EN", "Toggle language 中 / EN"), subtitle: "", symbol: "globe") { Loc.toggle() },
         ] + AppTheme.allCases.map { t in
             PaletteCommand(title: L("外观：", "Appearance: ") + t.title, subtitle: AppTheme.current == t ? L("当前", "current") : "", symbol: t.symbol) { AppTheme.current = t }
