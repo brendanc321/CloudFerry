@@ -10,6 +10,15 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/brendanc321/CloudFerry/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/brendanc321/CloudFerry?label=release&color=2ee3cc"></a>
+  <a href="https://github.com/brendanc321/CloudFerry/releases"><img alt="Downloads" src="https://img.shields.io/github/downloads/brendanc321/CloudFerry/total?color=2ee3cc"></a>
+  <img alt="macOS 13+ on Apple Silicon" src="https://img.shields.io/badge/macOS-13%2B%20%C2%B7%20Apple%20Silicon-black?logo=apple">
+  <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/license-MIT-blue"></a>
+  <a href="https://rclone.org"><img alt="Powered by rclone" src="https://img.shields.io/badge/powered%20by-rclone-3f79ad"></a>
+  <a href="https://github.com/brendanc321/CloudFerry/stargazers"><img alt="GitHub stars" src="https://img.shields.io/github/stars/brendanc321/CloudFerry?style=social"></a>
+</p>
+
+<p align="center">
   <a href="https://github.com/brendanc321/CloudFerry/releases/latest"><b>⬇︎ Download CloudFerry for Mac (free)</b></a>
   &nbsp;·&nbsp; macOS 13+ · Apple Silicon · MIT License
   &nbsp;·&nbsp; <a href="https://brendanc321.github.io/cloudferry-site/">Website</a>
@@ -305,6 +314,20 @@ Anyone who moves **a lot of data** in or out of Google Drive:
 | Free & open source | ✅ (MIT) | Free | Free | ✅ (MIT) |
 
 *Real-world speed depends on your connection, your disk and Google's limits. Google Drive uploads each single file over one connection; parallelism comes from moving many files at once and from parallel streams on downloads.*
+
+## Guides
+
+- [A Google Drive for desktop alternative for Mac (no sync, no cache)](https://brendanc321.github.io/cloudferry-site/google-drive-for-desktop-alternative-mac.html)
+- [Upload large files to Google Drive faster on a Mac](https://brendanc321.github.io/cloudferry-site/upload-large-files-google-drive-fast-mac.html)
+- [Download a Google Drive folder without zip files](https://brendanc321.github.io/cloudferry-site/download-google-drive-folder-without-zip.html)
+- [Google Drive's 750 GB daily upload limit, explained](https://brendanc321.github.io/cloudferry-site/google-drive-750gb-upload-limit.html)
+- [Remove .DS_Store and ._ files from Google Drive](https://brendanc321.github.io/cloudferry-site/remove-ds-store-files-google-drive.html)
+- [Back up an SD card to Google Drive on a Mac](https://brendanc321.github.io/cloudferry-site/backup-sd-card-to-google-drive-mac.html)
+- [Preview Google Drive videos without downloading](https://brendanc321.github.io/cloudferry-site/preview-google-drive-videos-mac.html)
+- [Find and delete duplicate files in Google Drive](https://brendanc321.github.io/cloudferry-site/google-drive-duplicate-finder.html)
+- [Use multiple Google Drive accounts and Shared drives on a Mac](https://brendanc321.github.io/cloudferry-site/multiple-google-drive-accounts-mac.html)
+- [An rclone GUI for Mac](https://brendanc321.github.io/cloudferry-site/rclone-gui-mac.html)
+- [Connect CloudFerry to Google Drive (setup guide)](https://brendanc321.github.io/cloudferry-site/setup-google.html) · [中文简介](https://brendanc321.github.io/cloudferry-site/zh/)
 
 ## Troubleshooting
 
