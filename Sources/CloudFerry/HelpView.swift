@@ -6,6 +6,8 @@ final class HelpVC: NSViewController {
     let engine: QueueEngine
     /// "Set Up Google Drive…" in Getting started: shown only while no Drive is connected (kept in sync)
     private var setUpButton: CFButton?
+    /// "Show Tutorial…" next to the title (the welcome tour)
+    private(set) var tutorialButton: CFButton?
     private var cancellables = Set<AnyCancellable>()
     init(engine: QueueEngine) { self.engine = engine; super.init(nibName: nil, bundle: nil) }
     required init?(coder: NSCoder) { fatalError() }
@@ -26,7 +28,11 @@ final class HelpVC: NSViewController {
         tagline.font = Typo.body
         let titleCol = vstack([hstack([name, ver], spacing: 10), tagline], spacing: 4)
         titleCol.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        add(hstack([logo, titleCol, flexibleSpacer()], spacing: 16))
+        let tour = CFButton(L("查看教程…", "Show Tutorial…"), style: .secondary, size: .small, symbol: "sparkles") {
+            NotificationCenter.default.post(name: .cfShowTour, object: nil)
+        }
+        tutorialButton = tour
+        add(hstack([logo, titleCol, flexibleSpacer(), tour], spacing: 16))
         content.setCustomSpacing(18, after: content.arrangedSubviews.last!)
         add(supportRow())
         content.setCustomSpacing(28, after: content.arrangedSubviews.last!)

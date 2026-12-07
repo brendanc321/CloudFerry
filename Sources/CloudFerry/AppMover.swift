@@ -204,8 +204,13 @@ enum AppMover {
                      "It's running straight from the disk image. Once it's in Applications you can eject the disk image, and Launch at Login works reliably.")
         }
         if plan.replacesExisting {
-            let zh = plan.existingVersion.map { "（\($0)）" } ?? "", en = plan.existingVersion.map { " (\($0))" } ?? ""
-            info += "\n\n" + L("装好新版本后，「应用程序」里的旧版本\(zh)会移到废纸篓，需要时可以放回。", "The older copy in Applications\(en) goes to the Trash after the new one is in place, so you can still put it back.")
+            if let v = plan.existingVersion {
+                info += "\n\n" + L("装好新版本后，「应用程序」里的旧版本（\(v)）会移到废纸篓，需要时可以放回。",
+                                    "The older copy in Applications (\(v)) goes to the Trash after the new one is in place, so you can still put it back.")
+            } else {
+                info += "\n\n" + L("装好新版本后，「应用程序」里的旧版本会移到废纸篓，需要时可以放回。",
+                                    "The older copy in Applications goes to the Trash after the new one is in place, so you can still put it back.")
+            }
         }
         if let leftover = plan.originalToTrash {
             let folder = ((leftover as NSString).deletingLastPathComponent as NSString).lastPathComponent

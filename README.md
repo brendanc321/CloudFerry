@@ -29,7 +29,7 @@
   <img src="docs/screenshots/transfers-dark.png" width="880" alt="CloudFerry uploading to Google Drive at full speed with a live throughput monitor">
 </p>
 
-> **New in 1.5.0:** several Google accounts and company **Shared drives** side by side, an **Organize** page that finds duplicates, big files, junk and empty folders (everything goes to the Drive Trash first), a **photo & video viewer** with zoom, EXIF info, J/K/L playback, frame grabs and clip export, and Finder's right-click **Upload with CloudFerry**. Also fixes Browse's list view accepting only one drag until relaunch. [See what's new](https://github.com/brendanc321/CloudFerry/releases/tag/v1.5.0).
+> **New in 1.6.0:** CloudFerry now speaks **9 languages** (English, 简体中文, 繁體中文, 日本語, 한국어, Español, Français, Deutsch, Português), with a language picker and a short animated tour on first launch. Browse gets right-click **Move to…** with a folder tree, a prompt before anything with the same name is replaced, and **⌘Z to undo** moves. A new **Where uploads go & naming** setting, a **Simple / Geek** switch for Settings, and files dropped into a folder you picked now land right in it. [See what's new](https://github.com/brendanc321/CloudFerry/releases/tag/v1.6.0).
 
 ---
 
@@ -78,7 +78,7 @@ Under the hood CloudFerry drives [rclone](https://rclone.org), the battle-tested
 
 ### 2. Connect Google Drive (first-run setup)
 
-The first time CloudFerry opens, a short setup walks you through it: **Welcome → choose how to connect → sign in to Google in your browser → pick the backup folder → ready.** CloudFerry only says "connected" after a real test passes, and it shows which Google account it connected to. You can reopen the setup any time from **CloudFerry → Set Up Google Drive…**.
+The first time CloudFerry opens, it asks for your **language** (your Mac's language is marked *Recommended*) and shows a **six-card tour** of what it can do. Then a short setup walks you through connecting: **choose how to connect → sign in to Google in your browser → pick the backup folder → ready.** CloudFerry only says "connected" after a real test passes, and it shows which Google account it connected to. You can reopen the setup any time from **CloudFerry → Set Up Google Drive…**.
 
 There are two ways to connect. Either way your files go to **your own** Google Drive.
 
@@ -135,7 +135,7 @@ More detail: **[Getting started guide](docs/getting-started.md)** · **[Troubles
   - Swift + AppKit, menu bar panel and Dock progress;
   - a floating glass sidebar on macOS 26;
   - Light, Dark and **Liquid Glass** themes;
-  - English and Simplified Chinese.
+  - in 9 languages, from English and 中文 to 日本語, 한국어, Español, Français, Deutsch and Português.
 
 ## Who is it for?
 
@@ -194,6 +194,10 @@ Anyone who moves **a lot of data** in or out of Google Drive:
   - drop from Finder to **upload**;
   - drag to Finder to **download**;
   - drop onto a folder, a breadcrumb or a sidebar place to **move** (hold the drag to spring it open).
+- **Move to… (new in 1.6):** right-click → *Move to…* opens a folder tree already unfolded to where you are, so moving something out of a deep folder is one click. Recent destinations are one-click buttons, and folders you can't use (the one you're in, or a folder inside itself) are greyed out with the reason.
+- **Nothing gets replaced silently (new in 1.6):** when a move, drag included, meets an item with the same name you choose **Keep Both** (the moved one becomes `clip 2.mp4`), **Replace** (the old one goes to the Google Drive Trash) or **Skip**.
+- **Undo moves with ⌘Z (new in 1.6):** moves within one account undo and redo (⇧⌘Z) from the Edit menu, names included.
+- Files dropped onto a folder you picked land **right in that folder**, never under a drive-name or disk-path subfolder (new in 1.6).
 - Your selection stays put through refreshes, re-sorting and view switches. The delete prompt names what will be deleted and how big it is.
 - Right-click any folder → **Use as backup destination**. **Recent backups** in the sidebar jump to where your last backups went.
 - Rename, new folder, Get Info, copy path, open in Google Drive on the web, move to Drive Trash.
@@ -255,6 +259,7 @@ Anyone who moves **a lot of data** in or out of Google Drive:
   - some files failed → **Retry just the failed files**;
   - a read-only shared folder or a missing destination, explained;
   - the raw error is one click away under **Details** / **Copy details**.
+- **Where uploads go & naming (new in 1.6):** in Settings, choose whether drops into a folder you picked go *right into that folder* or *into a dated subfolder*; whether quick backups go *right into the backup folder*, into *a folder for each day* or into *a "DriveName_date" folder per drive* (optionally keeping the drive's folders); and what happens when the cloud already has a file with the same name: **move the old one aside** into `_CloudFerry-replaced` (default), keep both, replace it or skip. A live preview shows the resulting path. Card backups always keep the old copy.
 - **Google Drive's 750 GB/day limit** is detected and handled automatically, per account. Downloads keep going while uploads wait.
 - **Auto-retry** (2 / 10 / 30 min), single-task pause, drag-to-reorder queue, resume after crash, keeps the Mac awake. Pause, cancel and remove never trip over a transfer that's just starting.
 
@@ -283,7 +288,9 @@ Anyone who moves **a lot of data** in or out of Google Drive:
 - **Check for Updates…** (CloudFerry menu, menu bar, ⌘K) sends one anonymous request to GitHub and shows the release notes. **Download** opens the release page; CloudFerry never downloads or installs anything by itself. An optional weekly check is off by default, and you can skip a version.
 - **Move to Applications:** opened straight from the disk image, CloudFerry offers once to move itself into Applications. An older copy goes to the Trash (so you can put it back), and the disk image can be ejected for you.
 - **Help / About** has a Getting started list, a Troubleshooting list with fix buttons, **Copy diagnostics** and **Report a problem**.
-- The interface follows your Mac's language (English or Simplified Chinese) until you pick one.
+- **9 languages (new in 1.6):** English, Simplified Chinese, Traditional Chinese, Japanese, Korean, Spanish, French, German and Brazilian Portuguese. Pick one on first launch or any time in **Settings → Language** (it switches instantly, no restart), or choose *Follow Mac*.
+- **Simple / Geek (new in 1.6):** Settings opens in Simple mode with the everyday options; Geek mode shows every transfer knob. If you already changed advanced settings, Geek mode is kept for you.
+- **Show Tutorial…** in the Help menu, the Help page and ⌘K replays the welcome tour.
 
 <p align="center">
   <img src="docs/screenshots/browse-dark.png" width="880" alt="Google Drive browser for Mac with photo thumbnails, Finder-style">
@@ -309,6 +316,7 @@ Anyone who moves **a lot of data** in or out of Google Drive:
 | Several Google accounts and Shared drives side by side | ✅ | ✅ | ⚠️ (one account per tab) | ✅ |
 | Finds duplicates, big files, junk and empty folders, then trashes them safely | ✅ | ❌ | ⚠️ (storage page lists big files) | ⚠️ (`rclone dedupe`) |
 | Photo zoom with EXIF info, video J/K/L, frame grabs and clip export | ✅ | ⚠️ (via Quick Look) | ⚠️ (basic preview) | ❌ |
+| Available in 9 languages | ✅ | ✅ | ✅ | ❌ (English) |
 | Works with 70+ other clouds | ✅ | ❌ | ❌ | ✅ |
 | No Terminal needed for Google Drive | ✅ | ✅ | ✅ | ❌ |
 | Free & open source | ✅ (MIT) | Free | Free | ✅ (MIT) |
@@ -364,6 +372,12 @@ Use a client that uploads many files in parallel and doesn't copy files into a l
 
 **How do I download an entire Google Drive folder quickly, without it being zipped?**
 Open the folder in CloudFerry's **Browse** tab and drag it to Finder, or right-click → *Download to…*. Files download in parallel, large files use multiple streams, and there's no zip-and-wait step.
+
+**Is CloudFerry available in my language?**
+CloudFerry speaks English, 简体中文, 繁體中文, 日本語, 한국어, Español, Français, Deutsch and Português (Brasil). It asks on first launch and recommends your Mac's language; change it any time in Settings → Language.
+
+**How do I move a file to another folder in Google Drive from a Mac?**
+In CloudFerry's **Browse** tab, right-click the file or folder → *Move to…*, click the destination in the folder tree and choose **Move Here**. It's a move inside Drive (nothing is re-uploaded), it asks before replacing anything with the same name, and ⌘Z undoes it.
 
 **How do I stop `.DS_Store` and `._` files from uploading to Google Drive?**
 CloudFerry filters system junk automatically: `.DS_Store`, `._*` (AppleDouble), `.Spotlight-V100`, `.fseventsd`, `.Trashes`, `.TemporaryItems`, `Thumbs.db`, `desktop.ini` and more. You can turn it off in Settings.
@@ -482,6 +496,15 @@ Guides: [Getting started](docs/getting-started.md) · [Connect to Google Drive /
 - **备份储存卡和移动硬盘**：一键把 SD 卡、SSD 备份到谷歌网盘，多卡排队整夜挂机，自动处理每天约 750 GB 的上传上限，传完逐个核对文件。
 - **其他云盘**：基于 rclone，同样支持 Dropbox、OneDrive、S3 等 70 多种云存储。
 
+**1.6 新功能**
+- **9 种界面语言**：简体中文、繁體中文、English、日本語、한국어、Español、Français、Deutsch、Português。第一次打开先选语言（标出你 Mac 的语言为「推荐」），接着是 6 张带动画的功能介绍；以后在「帮助 → 查看教程…」里还能再看。
+- **右键「移动到…」**：在「浏览网盘」里右键 →「移动到…」，弹出的文件夹树已经展开到你现在的位置，路径再深也是点一下目标、按「移到这里」就完成。最近移到过的文件夹做成快捷按钮。
+- **同名不再被直接替换**：移动（包括拖放）遇到同名的，先问你：两个都留（移过去的改名为 `clip 2.mp4`）/ 替换（旧的进 Google Drive 回收站）/ 跳过。
+- **⌘Z 撤销移动**：同一个账号里的移动可以撤销、⇧⌘Z 重做，名字也会改回去；编辑菜单新加了「撤销 / 重做」。
+- **设置 →「上传到哪里 · 怎么命名」**：拖进选好的文件夹时直接放进去还是建日期子文件夹；快速备份直接放、每天一个日期文件夹，还是外接硬盘按「盘名_日期」分开；网盘里已有同名文件时把旧的挪到 `_CloudFerry-replaced`（默认）、两个都留、覆盖或不传。带实时预览。
+- **简单 / 极客**：设置页默认只显示常用选项，切到「极客」才显示全部传输参数。
+- **修复**：从外接硬盘把文件拖进浏览页的某个文件夹，以前会被套上「盘名_日期/盘里的整条路径」，现在直接放进那个文件夹。
+
 **1.5 新功能**
 - **多个 Google 账号 + 共享云端硬盘**：个人和公司账号并排显示，每个账号下有「我的云端硬盘」、它的共享云端硬盘和「与我共享」；共享云端硬盘可以直接作为储存卡备份的目的地。账号可以起个好记的名字。
 - **整理网盘**：扫描一次，找出重复文件（按校验码比对）、最占空间的文件、`.DS_Store` 这类系统杂项和空文件夹；还能把照片和视频按日期归到文件夹里、批量重命名。删掉的东西一律先进 Google Drive 回收站，可以恢复。
@@ -511,7 +534,7 @@ Guides: [Getting started](docs/getting-started.md) · [Connect to Google Drive /
 
 **常见问题**：「Google 尚未验证此应用」用自己的通道时是正常的，点「高级 → 转至 CloudFerry（不安全）」；“Access blocked” / `access_denied` 或每 7 天就要重新登录，说明你的通道还在「测试」状态，去 Google Cloud 的 Audience 页点「发布应用」；用快速开始时上传慢、报 `Rate Limit Exceeded`，是公用通道被限速，换成自己的通道就好；每个账号每天上传约 750 GB 后会自动暂停上传，之后自动继续（下载不受影响）；储存卡报 `operation not permitted`，点任务上的「打开隐私设置」；其他错误见 [设置指南里的错误对照表](docs/setup-google.md#常见问题排查)，或在 App 的「帮助 / 关于 → 常见问题排查」里查。还是不行：「帮助 / 关于 → 拷贝诊断信息」，再点「报告问题」。
 
-**界面语言**：默认跟随 Mac 的系统语言；也可以在欢迎页或 Settings → Language（设置页最底部）切换。更详细的中文说明见 [开始使用](docs/getting-started.md#中文)。
+**界面语言**：第一次打开时选择（会推荐你 Mac 的语言）；以后在「设置」最上面的「语言」里随时切换，立即生效。更详细的中文说明见 [开始使用](docs/getting-started.md#中文)。
 
 下载：[Releases](https://github.com/brendanc321/CloudFerry/releases/latest)
 

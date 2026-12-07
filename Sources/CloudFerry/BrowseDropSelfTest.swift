@@ -123,6 +123,41 @@ extension BrowseVC {
                 if round == 1 { log.append("banner='\(banner.prefix(40))'") }
             }
         }
+        // A file deep inside an external SSD (not a camera card), dropped into a Browse folder, lands right in that
+        // folder. 1.6.0 put it under "<drive>_<date>/Project/work/renders/final/" inside the folder.
+        if let ssd = FakeCards.driveRoots.first, let win = view.window, let content = win.contentView?.superview ?? win.contentView {
+            let deep = ssd.appendingPathComponent("Project/work/renders/final", isDirectory: true)
+            try? FileManager.default.createDirectory(at: deep, withIntermediateDirectories: true)
+            let f = deep.appendingPathComponent("clip-final.mp4")
+            try? Data("ssd clip\n".utf8).write(to: f)
+            check(SourceVolume.of(f)?.isExternal == true, "fake SSD not seen as an external drive")
+            let dest: NSView = testDropView
+            let p = dest.convert(NSPoint(x: dest.bounds.midX, y: dest.bounds.maxY - 20), to: nil)
+            let target = Self.fileDropTarget(in: content, at: p)
+            seq += 1
+            let info = FakeDragInfo(window: win, point: p, urls: [f], seq: seq)
+            keep.append(info)
+            let before = engine.jobs.count
+            _ = target?.draggingEntered(info); _ = target?.draggingUpdated(info)
+            _ = target?.prepareForDragOperation(info)
+            let performed = target?.performDragOperation(info) ?? false
+            target?.concludeDragOperation(info); target?.draggingEnded(info)
+            let added = await wait(5) { self.engine.jobs.count > before }
+            let want = remote + ":" + (testLocation?.path ?? "")
+            let got = engine.jobs.last?.destFs ?? "-"
+            log.append("ssd=\(got)")
+            check(performed && added, "SSD drop not queued")
+            check(got == want, "SSD drop went to \(got), not \(want)")
+            check(await wait(30) { self.engine.jobs.last.map { $0.status == .completed || $0.status == .failed } ?? false },
+                  "SSD upload did not finish")
+            // Quick backup into the default folder (Transfers page / Dock) keeps the "<drive>_<date>" layout
+            engine.addUploadJobs(sources: [f], destRemote: remote, destPath: "CloudFerry-Backup")
+            let quick = engine.jobs.last?.destFs ?? "-"
+            log.append("quick=\(quick)")
+            check(quick.hasPrefix(remote + ":CloudFerry-Backup/" + ssd.lastPathComponent + "_") && quick.hasSuffix("/Project/work/renders/final"),
+                  "quick backup layout changed: \(quick)")
+            _ = await wait(30) { self.engine.jobs.last.map { $0.status == .completed || $0.status == .failed } ?? false }
+        }
         try? FileManager.default.removeItem(at: dir)
         withExtendedLifetime(keep) {}
         finish()

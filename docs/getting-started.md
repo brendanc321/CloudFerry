@@ -25,7 +25,7 @@ You need macOS 13 or later on an Apple Silicon Mac. rclone is built in.
 
 The first time you open CloudFerry, a short setup appears:
 
-1. **Welcome.** You can switch the language between English and 中文 here. Otherwise CloudFerry follows your Mac's language.
+1. **Language and tour.** Pick one of 9 languages (your Mac's language is marked *Recommended*), then flip through a six-card tour. Replay it any time from **Help → Show Tutorial…**; change the language in **Settings → Language**.
 2. **Choose how to connect:**
    - **Quick start** (about 1 minute): sign in to Google in your browser. This uses rclone's built-in key, which is shared by every rclone user, so Google throttles it and could switch it off at any time. Good for trying CloudFerry or moving a few files.
    - **Your own Google key** (about 5 minutes, free, recommended for big backups): follow the in-app checklist. Only you use this key, so uploads stay fast and steady. Step by step: [Set up your own Google key](setup-google.md).
@@ -113,7 +113,7 @@ CloudFerry 把相机储存卡和文件夹直接备份到 Google Drive，很多�
 
 第一次打开 CloudFerry 会出现一个简短的设置向导：
 
-1. **欢迎**：可以在这里切换 English / 中文；不切换的话跟随 Mac 的系统语言。
+1. **语言和教程**：先从 9 种语言里选一种（你 Mac 的语言标着「推荐」），再翻几张功能介绍卡片。以后在「帮助 → 查看教程…」可以再看，语言在「设置 → 语言」里改。
 2. **选择连接方式**：
    - **快速开始**（约 1 分钟）：在浏览器里登录 Google 就能用。用的是 rclone 内置的公用通道，所有 rclone 用户共用，所以会被 Google 限速，也随时可能被停用。适合先试用、传少量文件。
    - **你自己的 Google 通道**（约 5 分钟，免费，大量备份推荐）：跟着 App 里的清单做。这个通道只有你在用，上传又快又稳。详见 [设置自己的 Google 通道](setup-google.md#中文)。

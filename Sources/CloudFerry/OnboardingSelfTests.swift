@@ -96,7 +96,7 @@ extension QueueEngine {
 
         // Language default follows the Mac
         check(Loc.preferred(from: ["zh-Hans-CN", "en-CA"]) == .zh, "zh-Hans → zh")
-        check(Loc.preferred(from: ["zh-Hant-HK"]) == .zh, "zh-Hant → zh")
+        check(Loc.preferred(from: ["zh-Hant-HK"]) == .zhHant, "zh-Hant → zhHant")
         check(Loc.preferred(from: ["en-CA", "zh-Hans"]) == .en, "en first → en")
         check(Loc.preferred(from: []) == .en, "empty → en")
 

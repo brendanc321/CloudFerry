@@ -368,7 +368,9 @@ final class CardImportVC: NSViewController, NSComboBoxDelegate, NSTextFieldDeleg
         grid.rowSpacing = 10
         grid.columnSpacing = 14
         grid.column(at: 0).xPlacement = .trailing
-        grid.column(at: 0).width = Loc.current == .zh ? 84 : 104
+        // Label column: as wide as the longest label in this language (German / French labels run long)
+        let labelWidth = rows.map { ceil($0[0].fittingSize.width) }.max() ?? 0
+        grid.column(at: 0).width = min(max(Loc.current == .zh ? 84 : 104, labelWidth), 170)
         for i in 0..<grid.numberOfRows { grid.row(at: i).yPlacement = .center }
         grid.translatesAutoresizingMaskIntoConstraints = false
         card.addRow(grid)
@@ -734,7 +736,7 @@ final class CardImportVC: NSViewController, NSComboBoxDelegate, NSTextFieldDeleg
         for r in rows { r.refillCameras(IngestPrefs.recents(.camera) + ["Cam A", "Cam B", "Cam C", "Cam D"]) }
 
         // Summary · ETA · daily allowance
-        var parts = [L("\(included) 张卡", included == 1 ? "1 card" : "\(included) cards"), Format.bytes(totalBytes)]
+        var parts = [(included == 1 ? L("1 张卡", "1 card") : L("\(included) 张卡", "\(included) cards")), Format.bytes(totalBytes)]
         if let speed = engine.recentUploadSpeed, speed > 0, totalBytes > 0 {
             parts.append(L("约 ", "about ") + Format.duration(Double(totalBytes) / speed) + L("（按最近 \(Format.speed(speed))）", " at \(Format.speed(speed))"))
         }
@@ -1066,7 +1068,7 @@ final class CardRowView: ThemedBox, NSComboBoxDelegate {
     }
 
     private static func droppedText(_ n: Int) -> String {
-        L("拖入的 \(n) 项", n == 1 ? "1 dropped item" : "\(n) dropped items")
+        (n == 1 ? L("拖入的 1 项", "1 dropped item") : L("拖入的 \(n) 项", "\(n) dropped items"))
     }
 
     /// More clips dropped from this card while the sheet is open: add them (no duplicates) and re-measure

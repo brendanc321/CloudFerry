@@ -122,6 +122,7 @@ extension TransferJob {
         guard verifyState == nil, let note = verifyNote, note.hasPrefix("✗") else { return false }
         verified = false
         verifyState = .failed
+        // Only v1.3 notes get here, and v1.3 wrote them in Chinese or English only
         if verifyMode == nil { verifyMode = (note.contains("full hash") || note.contains("完整哈希")) ? "full" : "quick" }
         return true
     }
@@ -143,8 +144,8 @@ extension TransferJob {
     /// "‘Untitled’ (64 GB)" style description of the card this job belongs to.
     var cardDescription: String {
         let name = volumeName ?? sourceLabel
-        var s = L("「" + name + "」", "‘" + name + "’")
-        if let t = volumeTotal, t > 0 { s += L("（" + Self.cardCapacityText(t) + "）", " (" + Self.cardCapacityText(t) + ")") }
+        var s = L("「\(name)」", "‘\(name)’")
+        if let t = volumeTotal, t > 0 { let cap = Self.cardCapacityText(t); s += L("（\(cap)）", " (\(cap))") }
         return s
     }
 

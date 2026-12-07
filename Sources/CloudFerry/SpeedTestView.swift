@@ -10,6 +10,8 @@ final class SpeedTestVC: NSViewController, Refreshable {
     private let downloadCheck = NSButton(checkboxWithTitle: L("同时测下载", "Also test download"), target: nil, action: nil)
     private let runButton = CFButton(L("开始测速", "Start test"), style: .primary, symbol: "play.fill")
     private let statusLabel = makeLabel("", color: .secondaryLabelColor)
+    /// The status line shows the "a transfer is running" note (a flag, not the text: that's translated)
+    private var showingBusyNote = false
     private let resultBox = NSStackView()
     private var cancellables = Set<AnyCancellable>()
 
@@ -62,8 +64,10 @@ final class SpeedTestVC: NSViewController, Refreshable {
             statusLabel.stringValue = L("正在传输，先暂停队列再测速。", "A transfer is running — pause the queue to test.")
             statusLabel.textColor = .secondaryLabelColor
             statusLabel.isHidden = false
-        } else if !tester.running && tester.error == nil && statusLabel.stringValue.hasPrefix(L("正在传输", "A transfer")) {
+            showingBusyNote = true
+        } else if !tester.running && tester.error == nil && showingBusyNote {
             statusLabel.stringValue = ""; statusLabel.isHidden = true
+            showingBusyNote = false
         }
     }
 
@@ -73,6 +77,7 @@ final class SpeedTestVC: NSViewController, Refreshable {
     }
 
     private func refreshResults() {
+        showingBusyNote = false
         statusLabel.stringValue = tester.running ? tester.phaseText : (tester.error.map { "✕ " + $0 } ?? "")
         statusLabel.textColor = tester.error != nil && !tester.running ? .systemRed : .secondaryLabelColor
         statusLabel.isHidden = statusLabel.stringValue.isEmpty

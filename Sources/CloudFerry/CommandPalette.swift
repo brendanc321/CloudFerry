@@ -15,7 +15,7 @@ enum CommandPalette {
     }
 
     @MainActor
-    private static func commands(root: RootSplitVC, engine: QueueEngine) -> [PaletteCommand] {
+    static func commands(root: RootSplitVC, engine: QueueEngine) -> [PaletteCommand] {
         var cmds: [PaletteCommand] = []
         for s in AppSection.allCases {
             cmds.append(PaletteCommand(title: s.title, subtitle: L("切换到", "Go to"), symbol: s.icon) { root.selectSection(s) })
@@ -50,13 +50,28 @@ enum CommandPalette {
             PaletteCommand(title: L("按日期归类照片和视频…", "Sort photos & videos by date…"), subtitle: L("整理网盘", "Organize"), symbol: "calendar") {
                 root.selectSection(.organize); (root.currentVC as? OrganizerVC)?.paletteOpen(.sortByDate)
             },
-            PaletteCommand(title: L("切换语言 中 / EN", "Toggle language 中 / EN"), subtitle: "", symbol: "globe") { Loc.toggle() },
-        ] + AppTheme.allCases.map { t in
+        ] + languageCommands() + AppTheme.allCases.map { t in
             PaletteCommand(title: L("外观：", "Appearance: ") + t.title, subtitle: AppTheme.current == t ? L("当前", "current") : "", symbol: t.symbol) { AppTheme.current = t }
         } + [
+            PaletteCommand(title: L("查看教程…", "Show Tutorial…"), subtitle: L("快速了解 CloudFerry 能做什么", "A quick look at what CloudFerry does"),
+                           symbol: "sparkles") { root.showTour() },
             PaletteCommand(title: L("检查更新…", "Check for Updates…"), subtitle: L("当前 v", "current v") + AppInfo.version + " · GitHub", symbol: "arrow.triangle.2.circlepath") { UpdateChecker.shared.checkNow() },
             PaletteCommand(title: L("关于 CloudFerry", "About CloudFerry"), subtitle: "v" + AppInfo.version, symbol: "info.circle") { NSApp.orderFrontStandardAboutPanel(nil); NSApp.activate(ignoringOtherApps: true) },
         ]
+        return cmds
+    }
+
+    /// One entry per installed language (native names) plus "Follow Mac". The subtitle always carries the English
+    /// word "Language", so someone stuck in a UI they can't read can still type "language" to get back.
+    private static func languageCommands() -> [PaletteCommand] {
+        let follow = Loc.followsSystem && !Loc.overridden
+        let current = L("当前", "current")
+        var cmds = [PaletteCommand(title: L("界面语言：", "Language: ") + L("跟随系统", "Follow Mac") + " (" + Loc.systemLanguage.nativeName + ")",
+                                   subtitle: "Language" + (follow ? " · " + current : ""), symbol: "globe") { Loc.followSystem() }]
+        for lang in Language.available {
+            cmds.append(PaletteCommand(title: L("界面语言：", "Language: ") + lang.nativeName,
+                                       subtitle: "Language" + (!follow && Loc.current == lang ? " · " + current : ""), symbol: "globe") { Loc.set(lang) })
+        }
         return cmds
     }
 }

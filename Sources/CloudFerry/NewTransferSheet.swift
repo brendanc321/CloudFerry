@@ -152,7 +152,7 @@ final class NewTransferSheetVC: NSViewController {
                                      remote: dstName, root: dstPath.stringValue)
             }
             if !rest.isEmpty {
-                engine.addUploadJobs(sources: rest, destRemote: dstName, destPath: dstPath.stringValue,
+                engine.addUploadJobs(sources: rest, destRemote: dstName, destPath: dstPath.stringValue, intoChosenFolder: true,
                                      settings: preset.settings, presetName: preset.name)
             }
             return

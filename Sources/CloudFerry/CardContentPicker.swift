@@ -155,7 +155,7 @@ final class CardPickerModel {
         if what.isEmpty, kc[CardMediaKind.other.rawValue] > 0 { what.append(CardMediaKind.other.count(kc[CardMediaKind.other.rawValue])) }
         var parts: [String] = []
         if !what.isEmpty { parts.append(what.joined(separator: L("、", ", "))) }
-        if days > 0 { parts.append(L("\(days) 天", days == 1 ? "1 day" : "\(days) days")) }
+        if days > 0 { parts.append((days == 1 ? L("1 天", "1 day") : L("\(days) 天", "\(days) days"))) }
         if bytes > 0 { parts.append(CardPickerFormat.bytes(bytes)) }
         return parts.joined(separator: " · ")
     }
@@ -546,7 +546,7 @@ final class CardContentPickerView: NSView, NSOutlineViewDataSource, NSOutlineVie
             if !others.isEmpty {
                 let shown = others.prefix(12).map { scan.files[$0].path }
                 tip += "\n" + L("一起备份：", "Comes along: ") + shown.joined(separator: ", ")
-                if others.count > 12 { tip += L(" 等 \(CardPickerFormat.int(others.count)) 个文件", " and \(CardPickerFormat.int(others.count - 12)) more") }
+                if others.count > 12 { let rest = CardPickerFormat.int(others.count - 12); tip += L(" 等，另有 \(rest) 个文件", " and \(rest) more") }
             }
             cell.toolTip = tip
         case .kind(let k):
@@ -595,7 +595,7 @@ final class CardContentPickerView: NSView, NSOutlineViewDataSource, NSOutlineVie
             return k.count(items.count)
         }
         let n = items.count
-        return L("\(CardPickerFormat.int(n)) 项", n == 1 ? "1 item" : "\(CardPickerFormat.int(n)) items")
+        return (n == 1 ? L("1 项", "1 item") : L("\(CardPickerFormat.int(n)) 项", "\(CardPickerFormat.int(n)) items"))
     }
 
     private func toggleSelectedRows() {
@@ -655,17 +655,16 @@ final class CardContentPickerView: NSView, NSOutlineViewDataSource, NSOutlineVie
                     "Sidecars (clip XML, thumbnails, XMP…) travel with their media, and the card's index files (MEDIAPRO.XML etc.) are included whenever anything is chosen, so editing apps can still read the card.")
         if let scan {
             let n = scan.files.count, j = scan.junkCount, x = scan.indexFiles.count
-            tip += "\n\n" + L("共 \(CardPickerFormat.int(n)) 个文件，\(CardPickerFormat.bytes(scan.totalBytes))",
-                              "\(CardPickerFormat.int(n)) \(n == 1 ? "file" : "files"), \(CardPickerFormat.bytes(scan.totalBytes)) in total")
-            if j > 0 { tip += L("；已跳过 \(j) 个系统垃圾文件", j == 1 ? "; 1 system junk item skipped" : "; \(j) system junk items skipped") }
-            if x > 0 { tip += L("；\(x) 个卡索引文件", x == 1 ? "; 1 card index file" : "; \(x) card index files") }
+            let total = CardPickerFormat.bytes(scan.totalBytes)
+            tip += "\n\n" + (n == 1 ? L("共 1 个文件，\(total)", "1 file, \(total) in total")
+                                    : L("共 \(CardPickerFormat.int(n)) 个文件，\(total)", "\(CardPickerFormat.int(n)) files, \(total) in total"))
+            if j > 0 { tip += (j == 1 ? L("；已跳过 1 个系统垃圾文件", "; 1 system junk item skipped") : L("；已跳过 \(j) 个系统垃圾文件", "; \(j) system junk items skipped")) }
+            if x > 0 { tip += (x == 1 ? L("；1 个卡索引文件", "; 1 card index file") : L("；\(x) 个卡索引文件", "; \(x) card index files")) }
         }
         if let scan, !scan.unreadable.isEmpty {
             let n = scan.unreadable.count
             noteLabel.textColor = Theme.warning
-            noteLabel.stringValue = L("有 \(n) 个文件夹读不了，建议备份整张卡。",
-                                      n == 1 ? "1 folder can't be read — back up the whole card to be safe."
-                                             : "\(n) folders can't be read — back up the whole card to be safe.")
+            noteLabel.stringValue = (n == 1 ? L("有 1 个文件夹读不了，建议备份整张卡。", "1 folder can't be read — back up the whole card to be safe.") : L("有 \(n) 个文件夹读不了，建议备份整张卡。", "\(n) folders can't be read — back up the whole card to be safe."))
             let list = scan.unreadable.prefix(8).map { $0.isEmpty ? "/" : $0 }.joined(separator: "\n")
             noteLabel.toolTip = L("这些文件夹读不了，里面的文件没法挑选；备份整张卡时 rclone 会再试一次：",
                                   "These folders couldn't be read, so nothing inside them can be chosen. Backing up the whole card lets rclone try them again:")

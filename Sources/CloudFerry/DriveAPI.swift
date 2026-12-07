@@ -110,12 +110,13 @@ extension QueueEngine {
     private static func join(_ dir: String, _ name: String) -> String { dir.isEmpty ? name : "\(dir)/\(name)" }
 
     /// 移动（同一网盘内 Google Drive 是服务器端移动，几乎瞬间完成）。返回失败个数
-    func moveEntries(fromSpec: String, _ items: [RemoteEntry], toSpec: String, toDir: String) async -> Int {
+    /// `names`: a new name in the destination for some items (source path → name), e.g. "Keep Both" or an undo
+    func moveEntries(fromSpec: String, _ items: [RemoteEntry], toSpec: String, toDir: String, names: [String: String] = [:]) async -> Int {
         guard let client else { return items.count }
         beginBackgroundOp(); defer { endBackgroundOp() }   // v1.4: keeps the Mac awake; "All done" waits for it
         var failed = 0
         for e in items {
-            let dst = Self.join(toDir, e.name)
+            let dst = Self.join(toDir, names[e.path] ?? e.name)
             if fromSpec == toSpec && (dst == e.path || (e.isDir && (toDir == e.path || toDir.hasPrefix(e.path + "/")))) { continue }
             do {
                 if e.isDir {

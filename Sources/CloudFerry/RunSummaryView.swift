@@ -113,8 +113,8 @@ private func summaryTiles(_ s: RunSummary, engine: QueueEngine) -> NSView {
     else if s.verified == s.verifiable { verifiedDetail = L("与网盘一致", "Match the cloud") }
     else { verifiedDetail = L("\(s.verifiable - s.verified) 个未通过或未校验", "\(s.verifiable - s.verified) failed or not checked") }
     let tasksLine = s.failed > 0 ? L("完成 \(s.completed)/\(s.tasks) 个任务", "\(s.completed)/\(s.tasks) tasks done")
-                                 : L("\(s.completed) 个任务", s.completed == 1 ? "1 task" : "\(s.completed) tasks")
-                                   + (s.cards > 0 ? " · " + L("\(s.cards) 张卡", s.cards == 1 ? "1 card" : "\(s.cards) cards") : "")
+                                 : (s.completed == 1 ? L("1 个任务", "1 task") : L("\(s.completed) 个任务", "\(s.completed) tasks"))
+                                   + (s.cards > 0 ? " · " + (s.cards == 1 ? L("1 张卡", "1 card") : L("\(s.cards) 张卡", "\(s.cards) cards")) : "")
     let tiles: [NSStackView] = [
         tile(L("已传输", "Transferred"), Format.bytes(s.bytes), tasksLine),
         tile(L("用时", "Duration"), s.duration >= 1 ? Format.duration(s.duration) : "—",
@@ -317,7 +317,7 @@ final class LastRunView: CardBox {
         var head: [NSView] = [chevron, title, detail, flexibleSpacer()]
         if s.hasIssues {
             let n = s.issues.count
-            head.append(Pill(L("\(n) 项需处理", n == 1 ? "1 needs attention" : "\(n) need attention"), tint: Theme.warning, symbol: "exclamationmark.triangle.fill"))
+            head.append(Pill((n == 1 ? L("1 项需处理", "1 needs attention") : L("\(n) 项需处理", "\(n) need attention")), tint: Theme.warning, symbol: "exclamationmark.triangle.fill"))
         }
         else { head.append(Pill(L("全部完成", "All done"), tint: Theme.success, symbol: "checkmark")) }
         let header = hstack(head, spacing: 8)

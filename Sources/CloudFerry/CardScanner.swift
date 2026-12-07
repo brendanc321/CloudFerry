@@ -36,11 +36,11 @@ enum CardMediaKind: Int, CaseIterable, Sendable {
     func count(_ n: Int) -> String {
         let s = CardPickerFormat.int(n)
         switch self {
-        case .video: return L("\(s) 个片段", n == 1 ? "1 clip" : "\(s) clips")
-        case .raw, .photo: return L("\(s) 张照片", n == 1 ? "1 photo" : "\(s) photos")
-        case .audio: return L("\(s) 个音频", n == 1 ? "1 recording" : "\(s) recordings")
-        case .proxy: return L("\(s) 个代理", n == 1 ? "1 proxy" : "\(s) proxies")
-        case .other: return L("\(s) 个文件", n == 1 ? "1 file" : "\(s) files")
+        case .video: return (n == 1 ? L("1 个片段", "1 clip") : L("\(s) 个片段", "\(s) clips"))
+        case .raw, .photo: return (n == 1 ? L("1 张照片", "1 photo") : L("\(s) 张照片", "\(s) photos"))
+        case .audio: return (n == 1 ? L("1 个音频", "1 recording") : L("\(s) 个音频", "\(s) recordings"))
+        case .proxy: return (n == 1 ? L("1 个代理", "1 proxy") : L("\(s) 个代理", "\(s) proxies"))
+        case .other: return (n == 1 ? L("1 个文件", "1 file") : L("\(s) 个文件", "\(s) files"))
         }
     }
 }

@@ -55,6 +55,17 @@ fi
 for f in LogoTile.png MenuGlyph.png; do [ -f "Resources/$f" ] && cp "Resources/$f" "$APP/Contents/Resources/$f"; done
 rm -rf "$ICONSET"
 
+# UI translations other than English / Simplified Chinese (Resources/Localizations/<code>.json; see Scripts/i18n_check.py)
+LANGS=""
+for f in Resources/Localizations/*.json; do
+  [ -f "$f" ] || continue
+  case "$f" in *.missing.json) continue ;; esac
+  mkdir -p "$APP/Contents/Resources/Localizations"
+  cp "$f" "$APP/Contents/Resources/Localizations/"
+  LANGS="$LANGS $(basename "$f" .json)"
+done
+[ -n "$LANGS" ] && echo "  translations:$LANGS" || echo "  translations: none (English and Simplified Chinese only)"
+
 cat > "$APP/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -66,8 +77,8 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
   <key>CFBundleExecutable</key><string>CloudFerry</string>
   <key>CFBundleIconFile</key><string>CloudFerry</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleVersion</key><string>17</string>
-  <key>CFBundleShortVersionString</key><string>1.5.0</string>
+  <key>CFBundleVersion</key><string>18</string>
+  <key>CFBundleShortVersionString</key><string>1.6.0</string>
   <key>CFBundleDocumentTypes</key>
   <array>
     <dict>

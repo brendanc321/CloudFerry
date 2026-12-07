@@ -594,7 +594,7 @@ final class BrowseVC: NSViewController, Refreshable, NSCollectionViewDataSource,
     /// What the sidebar is built from (the ages of Recent backups update in place, see refreshRecentAges)
     private func currentSidebarSignature() -> String {
         engine.remotes.map(\.name).joined(separator: ",") + "|" + engine.accountsSignature + "|" + BrowseRoot.savedLinks.compactMap(\.folderID).joined(separator: ",")
-            + "|" + recentBackups().map { $0.fs + "=" + $0.label }.joined(separator: ",") + "|" + (Loc.current == .zh ? "zh" : "en")
+            + "|" + recentBackups().map { $0.fs + "=" + $0.label }.joined(separator: ",") + "|" + Loc.current.rawValue
     }
 
     private func refreshRecentAges() {
@@ -1755,8 +1755,7 @@ final class BrowseVC: NSViewController, Refreshable, NSCollectionViewDataSource,
                 // Not empty: "Show only photos & videos" hides everything here
                 icon = searching ? "magnifyingglass" : "photo.on.rectangle"
                 title = searching ? L("没有匹配的照片或视频", "No matching photos or videos") : L("这里没有照片或视频", "No photos or videos here")
-                sub = L("另有 \(mediaHidden) 个其它文件被隐藏了（现在只显示照片和视频）。",
-                        mediaHidden == 1 ? "1 other file is hidden (showing photos & videos only)." : "\(mediaHidden) other files are hidden (showing photos & videos only).")
+                sub = (mediaHidden == 1 ? L("另有 1 个其它文件被隐藏了（现在只显示照片和视频）。", "1 other file is hidden (showing photos & videos only).") : L("另有 \(mediaHidden) 个其它文件被隐藏了（现在只显示照片和视频）。", "\(mediaHidden) other files are hidden (showing photos & videos only)."))
                 emptyButtons.addArrangedSubview(CFButton(L("显示全部文件", "Show All Files"), style: .secondary, size: .small, symbol: "eye") { [weak self] in
                     self?.menuToggleMediaOnly()
                 })
@@ -2051,26 +2050,152 @@ final class BrowseVC: NSViewController, Refreshable, NSCollectionViewDataSource,
         guard !urls.isEmpty else { return false }
         let rest = r.kind == .remote || r.kind == .sharedDrive ? engine.sendCardsToSheet(urls, remote: r.spec, root: dir) : urls   // cards: name the shoot first
         guard !rest.isEmpty else { return true }
-        engine.addUploadJobs(sources: rest, destRemote: r.spec, destPath: dir)
-        setInfo(L("已加入 \(rest.count) 个上传任务 → ", "Queued \(rest.count) upload(s) → ") + where_)
+        engine.addUploadJobs(sources: rest, destRemote: r.spec, destPath: dir, intoChosenFolder: true)
+        let day = UploadNaming.chosenLayout == .daily ? " / " + UploadNaming.dateFolder() : ""   // Settings → Where uploads go
+        setInfo(L("已加入 \(rest.count) 个上传任务 → ", "Queued \(rest.count) upload(s) → ") + where_ + day)
         return true
     }
 
+    /// Drag-and-drop moves and Move to…: same-named items already in the destination ask first (they used to be
+    /// replaced without a word), then performMove.
     private func moveDropped(_ items: [DragItem], fromSpec: String, to r: BrowseRoot, dir: String, where_: String) {
         let moving = items.map { RemoteEntry(name: $0.name, path: $0.path, size: $0.size, isDir: $0.isDir, modTime: nil) }
+        guard !moving.isEmpty else { return }
         setInfo(L("正在移动 \(moving.count) 项到「\(where_)」…", "Moving \(moving.count) item(s) to “\(where_)”…"))
         spinner.startAnimation(nil)
         Task { [weak self] in
             guard let self else { return }
-            let failed = await self.engine.moveEntries(fromSpec: fromSpec, moving, toSpec: r.spec, toDir: dir)
-            self.spinner.stopAnimation(nil)
-            self.didMutate(spec: fromSpec, dirs: Array(Set(moving.map { FolderWalkMath.parent($0.path) })),
-                           subtrees: moving.map(\.path))
-            self.didMutate(spec: r.spec, dirs: [dir])
-            if failed == 0 { self.setInfo(L("已移动 \(moving.count) 项到「\(where_)」", "Moved \(moving.count) item(s) to “\(where_)”")) }
-            else { self.setWarning(L("\(failed) 项移动失败（详见运行日志）", "\(failed) move(s) failed (see Logs)")) }
+            var go = moving, names: [String: String] = [:]
+            if let existing = await self.engine.listPath(remote: r.spec, path: dir) {
+                let clash = MovePlan.collisions(moving, fromSpec: fromSpec, toSpec: r.spec, toDir: dir, existing: existing)
+                if !clash.isEmpty {
+                    self.spinner.stopAnimation(nil)
+                    let newNames = MovePlan.keepBothNames(clash, moving: moving, existing: existing)
+                    let example = clash.first.flatMap { newNames[$0.path] } ?? ""
+                    switch await self.askMoveConflict(clash, total: moving.count, where_: where_, drive: self.isDrive(r), example: example) {
+                    case nil:
+                        self.setInfo(L("已取消移动", "Move canceled")); self.movesFinished += 1; return
+                    case .keepBoth?: names = newNames
+                    case .replace?: break
+                    case .skip?:
+                        let skip = Set(clash.map(\.path)); go = moving.filter { !skip.contains($0.path) }
+                    }
+                }
+            }
+            guard !go.isEmpty else { self.spinner.stopAnimation(nil); self.setInfo(L("没有移动任何项目", "Nothing was moved")); self.movesFinished += 1; return }
+            self.performMove(go, fromSpec: fromSpec, toSpec: r.spec, toDir: dir, names: names, where_: where_)
         }
     }
+
+    /// Keep Both / Replace / Skip (only when some items don't clash) / Cancel
+    private func askMoveConflict(_ clash: [RemoteEntry], total: Int, where_: String, drive: Bool, example: String) async -> MoveConflictChoice? {
+        let n = clash.count
+        let a = NSAlert()
+        a.alertStyle = .warning
+        a.messageText = n == 1 ? L("「\(where_)」里已经有「\(clash[0].name)」", "“\(where_)” already has “\(clash[0].name)”")
+                               : L("「\(where_)」里已经有 \(n) 个同名项", "“\(where_)” already has \(n) items with these names")
+        var body = ""
+        if n > 1 {
+            body = clash.prefix(5).map { "· " + $0.name + ($0.isDir ? "/" : "") }.joined(separator: "\n")
+                + (n > 5 ? "\n" + L("…还有 \(n - 5) 项", "…and \(n - 5) more") : "") + "\n\n"
+        }
+        body += L("两个都留：移过去的那个改名，例如「\(example)」。", "Keep Both: the one you're moving gets a new name, like “\(example)”.")
+        body += "\n" + (drive ? L("替换：原来那个移到 Google Drive 回收站，30 天内能恢复。", "Replace: the one already there goes to the Google Drive Trash (recoverable for 30 days).")
+                              : L("替换：原来那个会被覆盖。", "Replace: the one already there is overwritten."))
+        if clash.contains(where: \.isDir) {
+            body += "\n" + L("同名文件夹选「替换」会合并成一个，里面同名的文件被替换。", "For folders, Replace merges the two; files with the same name inside are replaced.")
+        }
+        a.informativeText = body
+        a.addButton(withTitle: L("两个都留", "Keep Both"))
+        a.addButton(withTitle: L("替换", "Replace"))
+        let canSkip = n < total
+        if canSkip { a.addButton(withTitle: n == 1 ? L("跳过这一项", "Skip This One") : L("跳过这些", "Skip These")) }
+        a.addButton(withTitle: L("取消", "Cancel"))
+        a.buttons.last?.keyEquivalent = "\u{1b}"
+        if let c = testMoveChoice { a.layout(); testOnConflictAlert?(a); return c }
+        let resp: NSApplication.ModalResponse
+        if let w = view.window {
+            resp = await withCheckedContinuation { c in a.beginSheetModal(for: w) { c.resume(returning: $0) } }
+        } else { resp = a.runModal() }
+        switch resp {
+        case .alertFirstButtonReturn: return .keepBoth
+        case .alertSecondButtonReturn: return .replace
+        case .alertThirdButtonReturn where canSkip: return .skip
+        default: return nil
+        }
+    }
+
+    /// The move itself. Inside one cloud it's undoable: ⌘Z / Edit → Undo Move puts the items back under their old
+    /// names. The undo is registered before the move starts, so an undo's own move becomes the redo.
+    private func performMove(_ go: [RemoteEntry], fromSpec: String, toSpec: String, toDir: String, names: [String: String], where_: String) {
+        let n = go.count
+        let um = view.window?.undoManager
+        let undoing = um?.isUndoing == true
+        setInfo(undoing ? L("正在撤销移动…", "Undoing the move…") : L("正在移动 \(n) 项到「\(where_)」…", "Moving \(n) item(s) to “\(where_)”…"))
+        spinner.startAnimation(nil)
+        let parents = Set(go.map { FolderWalkMath.parent($0.path) })
+        var undoable = false
+        if fromSpec == toSpec, parents.count == 1, let back = parents.first, let um {
+            let moved = go.map { e -> RemoteEntry in
+                let nm = names[e.path] ?? e.name
+                return RemoteEntry(name: nm, path: QueueEngine.join(toDir, nm), size: e.size, isDir: e.isDir, modTime: nil)
+            }
+            var restore: [String: String] = [:]
+            for e in go { if let nm = names[e.path] { restore[QueueEngine.join(toDir, nm)] = e.name } }
+            let backName = back.isEmpty ? (root?.title ?? "") : (back as NSString).lastPathComponent
+            um.registerUndo(withTarget: self) { vc in
+                MainActor.assumeIsolated { vc.performMove(moved, fromSpec: toSpec, toSpec: fromSpec, toDir: back, names: restore, where_: backName) }
+            }
+            um.setActionName(L("移动", "Move"))
+            undoable = true
+        }
+        Task { [weak self] in
+            guard let self else { return }
+            let failed = await self.engine.moveEntries(fromSpec: fromSpec, go, toSpec: toSpec, toDir: toDir, names: names)
+            self.spinner.stopAnimation(nil)
+            self.didMutate(spec: fromSpec, dirs: Array(parents), subtrees: go.map(\.path))
+            self.didMutate(spec: toSpec, dirs: [toDir])
+            if failed == 0 {
+                self.setInfo(undoing ? L("已撤销：\(n) 项回到「\(where_)」", "Undone: \(n) item(s) back in “\(where_)”")
+                    : L("已移动 \(n) 项到「\(where_)」", "Moved \(n) item(s) to “\(where_)”") + (undoable ? L("（⌘Z 撤销）", " (⌘Z to undo)") : ""))
+            } else {
+                // Partly done: putting things back by name could go wrong, so this move can't be undone
+                if undoable { um?.removeAllActions(withTarget: self) }
+                self.setWarning(L("\(failed) 项移动失败（详见运行日志）", "\(failed) move(s) failed (see Logs)"))
+            }
+            self.movesFinished += 1
+        }
+    }
+
+    /// Right-click → Move to…: a folder tree of this cloud, opened at the current folder
+    private func moveSelectedTo() {
+        guard let r = root, canMoveTo else { return }
+        let sel = selected(); guard !sel.isEmpty else { return }
+        let here = path
+        let sharedRoot = r.kind == .sharedWithMe
+        var o = DriveFolderPicker.Options()
+        o.title = sel.count == 1 ? L("移动「\(sel[0].name)」到…", "Move “\(sel[0].name)” to…") : L("移动 \(sel.count) 项到…", "Move \(sel.count) items to…")
+        if sel.count > 1 {
+            let sep = [.zh, .zhHant, .ja].contains(Loc.current) ? "、" : ", "
+            o.subtitle = sel.prefix(4).map(\.name).joined(separator: sep) + (sel.count > 4 ? " …" : "")
+        }
+        o.chooseTitle = L("移到这里", "Move Here")
+        o.recentsKey = "cf.recentMoves."
+        o.currentPath = here
+        o.refusal = { MovePlan.refusal(moving: sel, dest: $0, sharedWithMeRoot: sharedRoot) }
+        o.rootTitle = r.kind == .link ? r.title : nil
+        o.cached = { [weak self] p in self?.cache[r.spec + ":" + p] }
+        DriveFolderPicker.present(from: self, engine: engine, remote: r.spec, initialPath: here, options: o) { [weak self] dest in
+            guard let self, let dest else { return }
+            let items = sel.map { DragItem(spec: r.spec, path: $0.path, name: $0.name, isDir: $0.isDir, size: $0.size) }
+            self.moveDropped(items, fromSpec: r.spec, to: r, dir: dest, where_: dest.isEmpty ? r.title : (dest as NSString).lastPathComponent)
+        }
+    }
+    /// "Shared with me" itself is a list, not a folder: nothing in it can be moved
+    private var canMoveTo: Bool { root.map { !($0.kind == .sharedWithMe && path.isEmpty) } ?? false }
+    private var movesFinished = 0
+    var testMoveChoice: MoveConflictChoice?
+    var testOnConflictAlert: ((NSAlert) -> Void)?
 
     /// Items dragged to another account, or between My Drive and a Shared drive: say where from / to, how much, and that
     /// it all goes through this Mac. Copy (default) goes to the transfer queue; Move sends the originals to the Trash.
@@ -2238,6 +2363,7 @@ final class BrowseVC: NSViewController, Refreshable, NSCollectionViewDataSource,
         m.addItem(.separator())
         if sel.count == 1 { add(L("重命名…", "Rename…"), "pencil", #selector(menuRename)) }
         if sel.count > 1 { add(L("重命名 \(sel.count) 项…", "Rename \(sel.count) Items…"), "pencil", #selector(menuBatchRename)) }
+        if canMoveTo { add(L("移动到…", "Move to…"), "arrowshape.turn.up.right", #selector(menuMoveTo)) }
         if sel.count == 1, let e = sel.first, e.isDir, canOrganize {
             add(L("整理这个文件夹…", "Organize This Folder…"), "wand.and.stars", #selector(menuOrganizeSelected))
         }
@@ -2329,6 +2455,7 @@ final class BrowseVC: NSViewController, Refreshable, NSCollectionViewDataSource,
     @objc private func menuCopyLink() { copyLink() }
     @objc private func menuOpenWeb() { openWeb() }
     @objc private func menuRename() { renameSelected() }
+    @objc private func menuMoveTo() { moveSelectedTo() }
     // v1.5: batch rename + Organize hooks
     @objc private func menuBatchRename() {
         guard let r = root else { return }
@@ -2424,6 +2551,27 @@ final class BrowseVC: NSViewController, Refreshable, NSCollectionViewDataSource,
         guard let r = root else { return }
         let sel = selected(); guard !sel.isEmpty else { return }
         let drive = isDrive(r)
+        // Google only lets the owner trash a file. Shared-with-me items owned by someone else would fail with
+        // "insufficientFilePermissions": explain that up front instead of a failed delete.
+        let notMine = sel.filter { e in e.fileID.flatMap { meta[$0] }.map { !$0.ownedByMe } ?? false }
+        if drive, !notMine.isEmpty {
+            let a = NSAlert()
+            a.alertStyle = .informational
+            let names = notMine.prefix(5).map { "· " + $0.name + ($0.isDir ? "/" : "") }.joined(separator: "\n")
+            let owner = notMine.first.flatMap { $0.fileID }.flatMap { meta[$0]?.ownerName }
+            a.messageText = notMine.count == 1
+                ? L("「\(notMine[0].name)」属于别人，不能删除", "“\(notMine[0].name)” belongs to someone else")
+                : L("其中 \(notMine.count) 项属于别人，不能删除", "\(notMine.count) of these items belong to someone else")
+            a.informativeText = names + "\n\n"
+                + (owner.map { L("所有者：\($0)。", "Owner: \($0). ") } ?? "")
+                + L("Google 只允许所有者把文件移到回收站。你可以请所有者删除，或者在 Google Drive 网页里把它从「与我共享」中移除。",
+                    "Google only lets the owner move a file to the Trash. Ask the owner to delete it, or remove it from Shared with me on the Google Drive website.")
+            let web = notMine.first.flatMap { $0.fileID }.flatMap { meta[$0]?.webViewLink }.flatMap(URL.init(string:))
+            a.addButton(withTitle: L("好", "OK"))
+            if web != nil { a.addButton(withTitle: L("在 Google Drive 中打开", "Open in Google Drive")) }
+            if a.runModal() == .alertSecondButtonReturn, let web { NSWorkspace.shared.open(web) }
+            return
+        }
         let text = deleteSummary(sel, drive: drive)
         let a = NSAlert()
         a.messageText = text.title
@@ -2440,7 +2588,7 @@ final class BrowseVC: NSViewController, Refreshable, NSCollectionViewDataSource,
             self.spinner.stopAnimation(nil)
             self.didMutate(spec: r.spec, dirs: [here], subtrees: sel.map(\.path))
             if failed == 0 { self.setInfo(L("已删除 \(sel.count) 项", "Deleted \(sel.count) item(s)")) }
-            else { self.setWarning(L("\(failed) 项删除失败", "\(failed) deletion(s) failed")) }
+            else { self.setWarning(L("\(failed) 项删除失败（可能没有权限，详见运行日志）", "\(failed) deletion(s) failed (perhaps no permission; see Logs)")) }
         }
     }
 
@@ -2533,7 +2681,7 @@ final class BrowseVC: NSViewController, Refreshable, NSCollectionViewDataSource,
         guard panel.runModal() == .OK, !panel.urls.isEmpty else { return }
         let rest = r.kind == .remote ? engine.sendCardsToSheet(panel.urls, remote: r.remote, root: path) : panel.urls
         guard !rest.isEmpty else { return }
-        engine.addUploadJobs(sources: rest, destRemote: r.spec, destPath: path)
+        engine.addUploadJobs(sources: rest, destRemote: r.spec, destPath: path, intoChosenFolder: true)
         setInfo(L("已加入 \(rest.count) 个上传任务", "Queued \(rest.count) upload(s)"))
     }
 
@@ -2672,6 +2820,10 @@ final class BrowseVC: NSViewController, Refreshable, NSCollectionViewDataSource,
     var testStatus: String { statusLabel.stringValue }
     var testEmptyTitle: String { emptyView.isHidden ? "" : emptyTitle.stringValue }
     var testDropView: NSView { shownGrid ? collection : table }
+    var testMovesFinished: Int { movesFinished }
+    func testMoveSelectedTo() { moveSelectedTo() }
+    var testMovePicker: DriveFolderPicker? { presentedViewControllers?.compactMap { $0 as? DriveFolderPicker }.first }
+    var testMenuTitles: [String] { let m = NSMenu(); menuNeedsUpdate(m); return m.items.map(\.title) }
     func testTapSizeAction() { sizeActionTapped() }
     /// What the planner would walk for `list` at path `p` of the open cloud (nothing is requested)
     func testPlanTargets(_ list: [RemoteEntry], at p: String) -> [String] { root.map { planTargets($0, p, list).map(\.path) } ?? [] }
@@ -2682,6 +2834,10 @@ final class BrowseVC: NSViewController, Refreshable, NSCollectionViewDataSource,
         if let remote = env["CLOUDFERRY_SELFTEST_SIZES"], let cfg = env["RCLONE_CONFIG"], !cfg.hasPrefix(NSHomeDirectory() + "/.config") {
             let phase = Int(env["CLOUDFERRY_SELFTEST_SIZES_PHASE"] ?? "1") ?? 1
             Task { [weak self] in await self?.runSizesSelfTest(remote: remote, phase: phase, slow: env["CLOUDFERRY_SELFTEST_SIZES_SLOW"]) }
+            return
+        }
+        if let remote = env["CLOUDFERRY_SELFTEST_MOVETO"], let cfg = env["RCLONE_CONFIG"], !cfg.hasPrefix(NSHomeDirectory() + "/.config") {
+            Task { [weak self] in await self?.runMoveToSelfTest(remote: remote, local: env["CLOUDFERRY_SELFTEST_MOVETO_DIR"] ?? "", shots: env["CLOUDFERRY_SNAPSHOT_MOVETO"]) }
             return
         }
         if let remote = env["CLOUDFERRY_SELFTEST_DROP"], let cfg = env["RCLONE_CONFIG"], !cfg.hasPrefix(NSHomeDirectory() + "/.config") {

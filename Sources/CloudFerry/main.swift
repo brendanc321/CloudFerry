@@ -26,9 +26,12 @@ if let dir = ProcessInfo.processInfo.environment["CLOUDFERRY_MAKEGLYPHS"] {
 }
 
 // 可选：用环境变量覆盖启动语言（不写入偏好设置）
-if let l = ProcessInfo.processInfo.environment["CLOUDFERRY_LANG"], let lang = Language(rawValue: l) {
+if let l = ProcessInfo.processInfo.environment["CLOUDFERRY_LANG"], let lang = Language(code: l) {
     Loc.current = lang
+    Loc.overridden = true
 }
+// Languages from a translation file: read it in the background while the window is being built
+if !Loc.current.isBuiltIn { Translator.shared.preload(Loc.current) }
 CardPickerLab.runIfRequested()   // card content picker self-test / snapshots (CLOUDFERRY_SELFTEST_PICKER etc.); no-op otherwise
 
 // 只允许一个 CloudFerry 在跑：两个实例会读写同一个队列文件，同一个任务会被传两遍，界面也会互相拖慢

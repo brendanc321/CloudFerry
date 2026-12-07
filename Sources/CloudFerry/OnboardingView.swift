@@ -462,17 +462,10 @@ private func stepRail(current: Int) -> NSView {
     return hstack(views, spacing: 10, alignment: .centerY)
 }
 
-/// EN / 中文 switch (follows Loc; changing it relocalizes the whole app)
+/// Language pop-up (follows Loc; changing it relocalizes the whole app)
 @MainActor
-func languageSwitch() -> NSSegmentedControl {
-    let seg = NSSegmentedControl(labels: ["English", "中文"], trackingMode: .selectOne, target: nil, action: nil)
-    seg.selectedSegment = Loc.current == .zh ? 1 : 0
-    seg.controlSize = .small
-    seg.segmentStyle = .rounded
-    seg.setContentHuggingPriority(.required, for: .horizontal)
-    seg.onAction { Loc.set(seg.selectedSegment == 1 ? .zh : .en) }
-    seg.toolTip = L("界面语言", "Interface language")
-    return seg
+func languageSwitch() -> NSPopUpButton {
+    LanguagePopUp(controlSize: .small)
 }
 
 // MARK: - Onboarding
@@ -1093,9 +1086,16 @@ final class OnboardingVC: NSViewController {
         }
     }
 
+    /// Title column of the summary cards: 120pt, or wider when a title runs longer in this language (German, French…)
+    private static var summaryTitleWidth: CGFloat {
+        let titles = [L("Google 账号", "Google account"), L("连接", "Connection"), L("测试", "Test"),
+                      L("备份到", "Backups go to"), L("界面语言", "Language")]
+        let widest = titles.map { ceil(($0 as NSString).size(withAttributes: [.font: Typo.rowTitle]).width) + 4 }.max() ?? 0
+        return min(max(120, widest), 200)
+    }
     private func summaryRow(_ title: String, value: String, mono: Bool, trailing: [NSView] = []) -> NSView {
         let t = makeLabel(title, color: .secondaryLabelColor); t.font = Typo.rowTitle
-        t.widthAnchor.constraint(equalToConstant: 120).isActive = true
+        t.widthAnchor.constraint(equalToConstant: Self.summaryTitleWidth).isActive = true
         let v = makeLabel(value, multiline: true); v.font = mono ? Theme.mono(13, .medium) : .systemFont(ofSize: 13, weight: .medium)
         v.setContentHuggingPriority(.defaultLow, for: .horizontal)
         return hstack([t, v, flexibleSpacer()] + trailing, spacing: 10, alignment: .centerY)
@@ -1179,7 +1179,7 @@ final class OnboardingVC: NSViewController {
         card.addDivider()
         card.addRow(summaryRow(L("备份到", "Backups go to"), value: remoteName + ":" + (folder.isEmpty ? " " + L("（网盘最上层）", "(top of My Drive)") : folder), mono: true))
         card.addDivider()
-        card.addRow(summaryRow(L("界面语言", "Language"), value: Loc.current == .zh ? "中文" : "English", mono: false, trailing: [languageSwitch()]))
+        card.addRow(summaryRow(L("界面语言", "Language"), value: Loc.current.nativeName, mono: false, trailing: [languageSwitch()]))
         add(card, spacingAfter: 14)
         if !own {
             let tip = wrapLabel(L("以后想换成自己的通道：「我的网盘」→「用我自己的通道…」。", "To switch to your own key later: Remotes → Use my own key…"),

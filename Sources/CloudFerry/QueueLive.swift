@@ -80,12 +80,12 @@ struct RunSummary: Codable, Equatable {
     var headline: String {
         if issues.isEmpty { return L("全部完成", "All done") }
         let n = issues.count
-        return L("已完成 · \(n) 项需要处理", n == 1 ? "Done · 1 needs attention" : "Done · \(n) need attention")
+        return (n == 1 ? L("已完成 · 1 项需要处理", "Done · 1 needs attention") : L("已完成 · \(n) 项需要处理", "Done · \(n) need attention"))
     }
     /// "3 tasks · 2 cards · 412.6 GB · 1h 12m"
     var countsLine: String {
-        var p: [String] = [L("\(tasks) 个任务", tasks == 1 ? "1 task" : "\(tasks) tasks")]
-        if cards > 0 { p.append(L("\(cards) 张卡", cards == 1 ? "1 card" : "\(cards) cards")) }
+        var p: [String] = [(tasks == 1 ? L("1 个任务", "1 task") : L("\(tasks) 个任务", "\(tasks) tasks"))]
+        if cards > 0 { p.append((cards == 1 ? L("1 张卡", "1 card") : L("\(cards) 张卡", "\(cards) cards"))) }
         p.append(Format.bytes(bytes))
         if duration >= 1 { p.append(Format.duration(duration)) }
         return p.joined(separator: " · ")
@@ -582,10 +582,8 @@ extension QueueEngine {
         // Tasks still paused / waiting for a card / waiting for Drive space: never call that "All done"
         var title = s.headline
         if parked > 0 {
-            body += "\n" + L("还有 \(parked) 个任务在等你处理（已暂停、等插卡或网盘已满）", parked == 1
-                ? "1 task is still waiting for you (paused, waiting for its card, or Drive is full)"
-                : "\(parked) tasks are still waiting for you (paused, waiting for their card, or Drive is full)")
-            if s.issues.isEmpty { title = L("已停下 · \(parked) 个任务在等", parked == 1 ? "Stopped · 1 task waiting" : "Stopped · \(parked) tasks waiting") }
+            body += "\n" + (parked == 1 ? L("还有 1 个任务在等你处理（已暂停、等插卡或网盘已满）", "1 task is still waiting for you (paused, waiting for its card, or Drive is full)") : L("还有 \(parked) 个任务在等你处理（已暂停、等插卡或网盘已满）", "\(parked) tasks are still waiting for you (paused, waiting for their card, or Drive is full)"))
+            if s.issues.isEmpty { title = (parked == 1 ? L("已停下 · 1 个任务在等", "Stopped · 1 task waiting") : L("已停下 · \(parked) 个任务在等", "Stopped · \(parked) tasks waiting")) }
         }
         notify(title, body)
     }
@@ -963,8 +961,14 @@ extension QueueEngine {
     /// (`pausedNote: false`) and put it in a tooltip (`forecastPausedNote`).
     static func forecastPhrase(_ f: QueueForecast, now: Date = Date(), sentence: Bool = false, pausedNote: Bool = true) -> String {
         let when = Format.clockDay(f.finishAt, now: now)
-        let lead = sentence ? "All done" : "all done"
-        var t = f.partial ? L("全部完成 ≈ \(when) 以后", "\(lead) ≈ \(when) or later") : L("全部完成 ≈ \(when)", "\(lead) ≈ \(when)")
+        // Whole sentences per variant, so translators never see an English word inserted into a placeholder
+        var t: String
+        switch (f.partial, sentence) {
+        case (true, true): t = L("全部完成 ≈ \(when) 以后", "All done ≈ \(when) or later")
+        case (true, false): t = L("全部完成 ≈ \(when) 以后", "all done ≈ \(when) or later")
+        case (false, true): t = L("全部完成 ≈ \(when)", "All done ≈ \(when)")
+        case (false, false): t = L("全部完成 ≈ \(when)", "all done ≈ \(when)")
+        }
         if pausedNote && f.pausedExcluded > 0 {
             t += L("（不含 \(f.pausedExcluded) 个已暂停的任务）", " (excl. \(f.pausedExcluded) paused)")
         }

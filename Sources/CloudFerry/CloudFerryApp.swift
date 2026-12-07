@@ -117,6 +117,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             showFirstRunOnboardingIfNeeded()
         }
         AppTheme.apply()   // 外观：跟随系统 / 浅色 / 深色 / 深色玻璃（调试可用 CLOUDFERRY_THEME 指定）
+        // First launch: choose a language, then the tour (also once after an update); not connected → Set Up Google Drive
+        rootSplit?.onFirstRunFinished = { [weak self] in self?.showFirstRunOnboardingIfNeeded() }
+        rootSplit?.startFirstRunIfNeeded()
+        NotificationCenter.default.addObserver(forName: .cfShowTour, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.menuShowTour() }
+        }
+        // Self-test / snapshots of the language picker and the tour (WelcomeTourSelfTest.swift)
+        if let r = rootSplit { WelcomeTourSelfTest.runIfRequested(engine: engine, root: r) }
         if let snap = ProcessInfo.processInfo.environment["CLOUDFERRY_SNAPSHOT"] { runSnapshots(to: snap) }
         // Self-test: window-button / sidebar geometry (see WindowChrome.swift)
         if ProcessInfo.processInfo.environment["CLOUDFERRY_SELFTEST_CHROME"] != nil, let w = windowController.window, let r = rootSplit {
@@ -127,6 +135,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         if ProcessInfo.processInfo.environment["CLOUDFERRY_SELFTEST_MOVER"] != nil { AppMoverSelfTest.run(engine: engine) }
         // Self-test: several Google accounts + Shared drives (Accounts.swift; no network)
         if ProcessInfo.processInfo.environment["CLOUDFERRY_SELFTEST_ACCOUNTS"] != nil { AccountsSelfTest.run(engine: engine) }
+        // Self-test: translation lookups, language persistence, Settings Simple / Geek (I18nSelfTest.swift)
+        if ProcessInfo.processInfo.environment["CLOUDFERRY_SELFTEST_I18N"] != nil { I18nSelfTest.run(engine: engine) }
+        // Self-test: where uploads land + same-name rules (UploadNaming.swift)
+        if ProcessInfo.processInfo.environment["CLOUDFERRY_SELFTEST_NAMING"] != nil { UploadNamingSelfTest.run(engine: engine) }
         // Running from the disk image / a translocated copy: offer once to move into Applications (never in test runs)
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
             MainActor.assumeIsolated {
@@ -189,8 +201,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
               // e.g. a client_secret JSON opened from Finder already opened the own-key wizard (and will sign in)
               !engine.connecting, rootSplit?.presentedViewControllers?.isEmpty ?? true,
               // Any self-test or snapshot run (other features' suites included) never gets the first-run sheet
-              !env.keys.contains(where: { $0.hasPrefix("CLOUDFERRY_SELFTEST") || $0.hasPrefix("CLOUDFERRY_SNAPSHOT") }),
-              env["CLOUDFERRY_DEMO"] == nil else { return }
+              FirstRun.allowedInThisRun, env["CLOUDFERRY_DEMO"] == nil else { return }
         showOnboarding(nil)
     }
 
@@ -484,6 +495,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         // 编辑
         let editItem = NSMenuItem(); mainMenu.addItem(editItem)
         let editMenu = NSMenu(title: L("编辑", "Edit"))
+        editMenu.addItem(withTitle: L("撤销", "Undo"), action: Selector(("undo:")), keyEquivalent: "z")
+        editMenu.addItem(withTitle: L("重做", "Redo"), action: Selector(("redo:")), keyEquivalent: "z").keyEquivalentModifierMask = [.command, .shift]
+        editMenu.addItem(.separator())
         editMenu.addItem(withTitle: L("剪切", "Cut"), action: #selector(NSText.cut(_:)), keyEquivalent: "x")
         editMenu.addItem(withTitle: L("拷贝", "Copy"), action: #selector(NSText.copy(_:)), keyEquivalent: "c")
         editMenu.addItem(withTitle: L("粘贴", "Paste"), action: #selector(NSText.paste(_:)), keyEquivalent: "v")
@@ -525,6 +539,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         windowMenu.addItem(withTitle: L("关闭", "Close"), action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         windowItem.submenu = windowMenu
         NSApp.windowsMenu = windowMenu
+
+        // Help
+        let helpItem = NSMenuItem(); mainMenu.addItem(helpItem)
+        let helpMenu = NSMenu(title: L("帮助", "Help"))
+        let tour = helpMenu.addItem(withTitle: L("查看教程…", "Show Tutorial…"), action: #selector(menuShowTour), keyEquivalent: "")
+        tour.target = self; tour.identifier = NSUserInterfaceItemIdentifier("cf.showTutorial")
+        helpMenu.addItem(withTitle: L("CloudFerry 帮助", "CloudFerry Help"), action: #selector(menuShowHelp), keyEquivalent: "?").target = self
+        helpMenu.addItem(.separator())
+        helpMenu.addItem(withTitle: L("报告问题…", "Report a Problem…"), action: #selector(menuReportProblem), keyEquivalent: "").target = self
+        helpItem.submenu = helpMenu
+        NSApp.helpMenu = helpMenu
 
         NSApp.mainMenu = mainMenu
     }
@@ -578,6 +603,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     @objc private func menuNewTransfer() { rootSplit?.newTransfer() }
     @objc private func menuConnect() { rootSplit?.connectDrive() }
     @objc private func menuSetUpDrive() { showOnboarding(nil) }
+    @objc private func menuShowTour() { showMainWindow(); rootSplit?.showTour() }
+    @objc private func menuShowHelp() { showMainWindow(); rootSplit?.selectSection(.help) }
+    @objc private func menuReportProblem() { NSWorkspace.shared.open(HelpLinks.issues) }
 
     @objc private func menuRefresh() { rootSplit?.refreshCurrent() }
     @objc private func menuFind() { rootSplit?.focusSearch() }
@@ -620,6 +648,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate {
     }
     func windowDidEnterFullScreen(_ notification: Notification) { (window?.contentViewController as? RootSplitVC)?.chromeDidChange() }
     func windowDidExitFullScreen(_ notification: Notification) { (window?.contentViewController as? RootSplitVC)?.chromeDidChange() }
+
+    /// Edit → Undo (Browse moves, text fields), titled in CloudFerry's own language
+    private let undo = CFUndoManager()
+    func windowWillReturnUndoManager(_ window: NSWindow) -> UndoManager? { undo }
 }
 
 @MainActor
@@ -773,10 +805,12 @@ final class RootSplitVC: NSSplitViewController {
         showOnboarding(step: drive == nil ? .welcome : .choose, remote: drive?.name)
     }
 
-    /// The topmost sheet (so new sheets stack on whatever is showing instead of failing)
+    /// The topmost sheet (so new sheets stack on whatever is showing instead of failing). Sheets that already
+    /// closed are skipped: one that dismissed itself can stay listed in presentedViewControllers, and presenting
+    /// on a closed sheet crashes.
     private var topPresenter: NSViewController {
         var vc: NSViewController = self
-        while let next = vc.presentedViewControllers?.last { vc = next }
+        while let next = vc.presentedViewControllers?.last(where: { $0.isViewLoaded && $0.view.window != nil }) { vc = next }
         return vc
     }
 
@@ -791,6 +825,49 @@ final class RootSplitVC: NSSplitViewController {
         // A sign-in is running in another sheet (wizard / Sign in again), which is showing: let it finish
         if engine.connecting { NSSound.beep(); return }
         top.presentAsSheet(OnboardingVC(engine: engine, remote: remote, urls: urls, start: step))
+    }
+
+    // MARK: First run: language → tour → Google Drive
+
+    /// Called when the first-run sheets are done without opening Set Up Google Drive themselves (the app then
+    /// shows it if nothing is connected yet and the user didn't choose "Set up later" before)
+    var onFirstRunFinished: (() -> Void)?
+
+    /// At launch: the language picker (no language chosen yet) and the tour (not seen in this version).
+    /// `force` ignores the self-test / snapshot rule (self-tests). Returns true when it showed something.
+    @discardableResult
+    func startFirstRunIfNeeded(force: Bool = false) -> Bool {
+        guard force || FirstRun.allowedInThisRun else { return false }
+        let language = FirstRun.needsLanguage
+        guard language || FirstRun.needsTour else { return false }
+        presentTour(includeLanguage: language, firstRun: true)
+        return true
+    }
+
+    /// Help menu / Help page / ⌘K
+    func showTour() { presentTour(includeLanguage: false, firstRun: false) }
+
+    /// The tour sheet that's showing, if any
+    var tourSheet: WelcomeTourVC? {
+        var vc: NSViewController? = topPresenter
+        while let v = vc { if let t = v as? WelcomeTourVC, t.outcome == nil { return t }; vc = v.presentingViewController }
+        return nil
+    }
+
+    private func presentTour(includeLanguage: Bool, firstRun: Bool) {
+        if tourSheet != nil { return }   // already open
+        let vc = WelcomeTourVC(engine: engine, includeLanguage: includeLanguage)
+        vc.onFinish = { [weak self] outcome in
+            guard let self else { return }
+            switch outcome {
+            case .connect:
+                // Straight to "Quick start / your own Google key" (the tour already said hello); after the sheet closes
+                DispatchQueue.main.async { MainActor.assumeIsolated { self.showOnboarding(step: .choose) } }
+            case .done, .skipped:
+                if firstRun { DispatchQueue.main.async { MainActor.assumeIsolated { self.onFirstRunFinished?() } } }
+            }
+        }
+        topPresenter.presentAsSheet(vc)
     }
 
     /// "Use your own Google key" wizard (also opened with a client_secret JSON from Finder / the Dock).

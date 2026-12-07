@@ -124,7 +124,7 @@ final class TransfersVC: NSViewController, Refreshable {
         let failed = engine.failedJobs.count
         guard failed > 0 else { engine.clearFinished(); return }
         let a = NSAlert()
-        a.messageText = L("也清除 \(failed) 个失败的任务吗？", failed == 1 ? "Also clear the failed task?" : "Also clear the \(failed) failed tasks?")
+        a.messageText = (failed == 1 ? L("也清除 1 个失败的任务吗？", "Also clear the failed task?") : L("也清除 \(failed) 个失败的任务吗？", "Also clear the \(failed) failed tasks?"))
         a.informativeText = L("清除后它们仍会留在「历史记录」里。想稍后重试的话，选「保留失败的」。",
                               "They stay in History either way. Keep them if you want to retry later.")
         // The safe choice is the default (Return): keep failed tasks so they can still be retried
@@ -325,7 +325,7 @@ final class TransfersVC: NSViewController, Refreshable {
             return t
         case .verifying:
             let n = engine.verifyingJobs.count
-            return L("正在与网盘核对 \(n) 个任务…", n == 1 ? "Checking 1 task against the cloud…" : "Checking \(n) tasks against the cloud…")
+            return (n == 1 ? L("正在与网盘核对 1 个任务…", "Checking 1 task against the cloud…") : L("正在与网盘核对 \(n) 个任务…", "Checking \(n) tasks against the cloud…"))
         case .waiting(.retry(let d)):
             return L("等待自动重试（", "Waiting to retry (") + Format.relative(d) + L("）", ")")
         case .waiting(.dailyCap(let d)):
@@ -343,7 +343,7 @@ final class TransfersVC: NSViewController, Refreshable {
         case .idle:
             let failed = engine.failedJobs.count
             if failed > 0 {
-                return L("空闲 · \(failed) 个任务失败，可在下面重试", failed == 1 ? "Idle · 1 failed task below" : "Idle · \(failed) failed tasks below")
+                return (failed == 1 ? L("空闲 · 1 个任务失败，可在下面重试", "Idle · 1 failed task below") : L("空闲 · \(failed) 个任务失败，可在下面重试", "Idle · \(failed) failed tasks below"))
             }
             return L("空闲 · 拖入储存卡即可开始备份", "Idle · drop a card to start a backup")
         }
@@ -824,7 +824,8 @@ final class JobRowView: ThemedBox, NSDraggingSource {
     }
     static func fileString(_ job: TransferJob) -> String {
         guard let first = job.transferringNames.first else { return "" }
-        let more = job.transferringNames.count > 1 ? L("  等 \(job.transferringNames.count) 个", "  +\(job.transferringNames.count - 1) more") : ""
+        let rest = job.transferringNames.count - 1
+        let more = rest > 0 ? L("  及另外 \(rest) 个", "  +\(rest) more") : ""
         return L("正在传 ", "Now ") + first + more
     }
 

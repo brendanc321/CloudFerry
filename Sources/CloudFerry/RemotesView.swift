@@ -57,7 +57,8 @@ final class RemotesVC: NSViewController, Refreshable {
         if let first = shared.first {
             let names = shared.map { "“\($0)”" }.joined(separator: L("、", ", "))
             let b = BannerView(kind: .warning,
-                               title: L("\(names) 用的是 rclone 公用通道", "\(names) \(shared.count > 1 ? "use" : "uses") rclone's shared key"),
+                               title: shared.count > 1 ? L("\(names) 用的是 rclone 公用通道", "\(names) use rclone's shared key")
+                                                       : L("\(names) 用的是 rclone 公用通道", "\(names) uses rclone's shared key"),
                                message: SharedKeyCopy.note + L(" 换成你自己的 Google 通道：免费，约 5 分钟，网盘里的文件和备份文件夹都不变。",
                                                                " Your own Google key is free and takes about 5 minutes; your files and backup folders stay as they are."),
                                actionTitle: L("用我自己的通道…", "Use my own key…")) { [weak self] in self?.openClientSetup(first) }
@@ -142,7 +143,7 @@ final class RemotesVC: NSViewController, Refreshable {
         }
         if engine.isGoogleAccount(r) {
             let n = engine.sharedDrives(for: r.name).count
-            let t = makeLabel(n == 0 ? L("没有共享云端硬盘", "No Shared drives") : L("\(n) 个共享云端硬盘", n == 1 ? "1 Shared drive" : "\(n) Shared drives"),
+            let t = makeLabel(n == 0 ? L("没有共享云端硬盘", "No Shared drives") : (n == 1 ? L("1 个共享云端硬盘", "1 Shared drive") : L("\(n) 个共享云端硬盘", "\(n) Shared drives")),
                               color: .secondaryLabelColor)
             t.font = Typo.number(12)
             t.toolTip = L("公司 / 团队的共享云端硬盘（Google Workspace）。在「浏览网盘」里这个账号下面打开，也可以选作备份目的地。",

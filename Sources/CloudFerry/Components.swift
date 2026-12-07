@@ -71,7 +71,7 @@ enum Format {
         let s = Int(seconds.rounded())
         let h = s / 3600, m = (s % 3600) / 60, sec = s % 60
         if h > 0 { return L("\(h) 小时 \(m) 分", "\(h)h \(m)m") }
-        if m > 0 { return L(String(format: "%d 分 %02d 秒", m, sec), String(format: "%dm %02ds", m, sec)) }
+        if m > 0 { let ss = String(format: "%02d", sec); return L("\(m) 分 \(ss) 秒", "\(m)m \(ss)s") }
         return L("\(sec) 秒", "\(sec)s")
     }
     static func relative(_ date: Date?) -> String {

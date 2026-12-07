@@ -7,17 +7,33 @@ import AppKit
 final class DriveFolderPicker: NSViewController, NSOutlineViewDataSource, NSOutlineViewDelegate {
 
     static func present(from parent: NSViewController, engine: QueueEngine, remote: String, initialPath: String,
-                        completion: @escaping (String?) -> Void) {
-        let vc = DriveFolderPicker(engine: engine, remote: remote, initialPath: initialPath, completion: completion)
+                        options: Options = Options(), completion: @escaping (String?) -> Void) {
+        let vc = DriveFolderPicker(engine: engine, remote: remote, initialPath: initialPath, options: options, completion: completion)
         parent.presentAsSheet(vc)
     }
 
+    /// What the sheet is for. The defaults: "Choose a cloud folder" (backup destinations, card roots).
+    struct Options {
+        var title: String? = nil          // nil: "Choose a cloud folder"
+        var subtitle: String? = nil       // a line under the title, e.g. what is being moved
+        var chooseTitle: String? = nil    // nil: "Choose"
+        var recentsKey = "cf.recentRoots."
+        /// Why a folder can't be chosen (nil: it can). The Choose button is off for it and the reason shows below.
+        var refusal: (@MainActor (String) -> String?)? = nil
+        /// Marked "current" in the tree (where the person is in Browse)
+        var currentPath: String? = nil
+        /// Name of the top of the tree (nil: the account / Shared drive name). An opened link starts at its folder.
+        var rootTitle: String? = nil
+        /// Listings the caller already has (Browse's cache), so a deep folder opens without reading every level again
+        var cached: (@MainActor (String) -> [RemoteEntry]?)? = nil
+    }
+
     // Recently chosen folders per remote (newest first, max 5)
-    static func recents(remote: String) -> [String] { Prefs.stringArray(forKey: "cf.recentRoots." + remote) ?? [] }
-    static func remember(_ path: String, remote: String) {
-        var list = recents(remote: remote).filter { $0 != path }
+    static func recents(remote: String, key: String = "cf.recentRoots.") -> [String] { Prefs.stringArray(forKey: key + remote) ?? [] }
+    static func remember(_ path: String, remote: String, key: String = "cf.recentRoots.") {
+        var list = recents(remote: remote, key: key).filter { $0 != path }
         list.insert(path, at: 0)
-        Prefs.set(Array(list.prefix(5)), forKey: "cf.recentRoots." + remote)
+        Prefs.set(Array(list.prefix(5)), forKey: key + remote)
     }
 
     final class Node {
@@ -33,15 +49,17 @@ final class DriveFolderPicker: NSViewController, NSOutlineViewDataSource, NSOutl
     private let engine: QueueEngine
     private let remote: String
     private let initialPath: String
+    private let options: Options
     private var completion: ((String?) -> Void)?
     private let root: Node
     private let outline = NSOutlineView()
     private let pathLabel = makeLabel("", size: 12, color: .secondaryLabelColor, mono: true)
     private let statusLabel = makeLabel("", size: 11.5, color: .tertiaryLabelColor)
+    private let refusalLabel = makeLabel("", size: 11.5, color: .systemOrange)
     private var chooseButton: CFButton!
 
-    init(engine: QueueEngine, remote: String, initialPath: String, completion: @escaping (String?) -> Void) {
-        self.engine = engine; self.remote = remote; self.completion = completion
+    init(engine: QueueEngine, remote: String, initialPath: String, options: Options = Options(), completion: @escaping (String?) -> Void) {
+        self.engine = engine; self.remote = remote; self.completion = completion; self.options = options
         self.initialPath = initialPath.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
         root = Node(name: remote, path: "", parent: nil)
         super.init(nibName: nil, bundle: nil)
@@ -50,13 +68,19 @@ final class DriveFolderPicker: NSViewController, NSOutlineViewDataSource, NSOutl
 
     var selectedPath: String { (outline.item(atRow: outline.selectedRow) as? Node)?.path ?? root.path }
     /// What the top of the tree is called (see QueueEngine.locationName)
-    private var rootName: String { engine.locationName(spec: remote) }
+    private var rootName: String { options.rootTitle ?? engine.locationName(spec: remote) }
 
     override func loadView() {
         let v = NSView(frame: NSRect(x: 0, y: 0, width: 520, height: 470))
         v.wantsLayer = true
 
-        let title = makeLabel(L("选择网盘文件夹", "Choose a cloud folder"), size: 15, weight: .semibold)
+        let title = makeLabel(options.title ?? L("选择网盘文件夹", "Choose a cloud folder"), size: 15, weight: .semibold)
+        title.lineBreakMode = .byTruncatingMiddle
+        title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let subtitle = makeLabel(options.subtitle ?? "", size: 12, color: .secondaryLabelColor)
+        subtitle.lineBreakMode = .byTruncatingTail
+        subtitle.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        subtitle.isHidden = options.subtitle == nil
         // The account's display name (nickname / email) or "Shared drive · account", not "gdrive2,team_drive=…:"
         let remotePill = Pill(rootName, tint: Theme.accent, symbol: RemoteSpec.teamDrive(remote) != nil ? "person.3" : "externaldrive.connected.to.line.below")
         remotePill.toolTip = remote + ":"
@@ -64,7 +88,7 @@ final class DriveFolderPicker: NSViewController, NSOutlineViewDataSource, NSOutl
 
         // Recent picks as chips
         var recentViews: [NSView] = [osdLabel(L("最近", "RECENT"))]
-        for p in Self.recents(remote: remote).prefix(5) {
+        for p in Self.recents(remote: remote, key: options.recentsKey).prefix(5) {
             let b = CFButton(p.isEmpty ? L("根目录", "Root") : p, style: .secondary, size: .small, symbol: "clock.arrow.circlepath") { [weak self] in
                 self?.reveal(path: p)
             }
@@ -114,14 +138,15 @@ final class DriveFolderPicker: NSViewController, NSOutlineViewDataSource, NSOutl
         let newFolder = CFButton(L("新建文件夹", "New Folder"), style: .secondary, symbol: "folder.badge.plus") { [weak self] in self?.newFolder() }
         let cancel = CFButton(L("取消", "Cancel"), style: .secondary) { [weak self] in self?.finish(nil) }
         cancel.keyEquivalent = "\u{1b}"
-        chooseButton = CFButton(L("选择", "Choose"), style: .primary) { [weak self] in
-            guard let self else { return }
+        chooseButton = CFButton(options.chooseTitle ?? L("选择", "Choose"), style: .primary) { [weak self] in
+            guard let self, self.refusal(self.selectedPath) == nil else { return }
             self.finish(self.selectedPath)
         }
         chooseButton.keyEquivalent = "\r"
         let footer = hstack([newFolder, flexibleSpacer(), cancel, chooseButton], spacing: 8)
 
-        let stack = vstack([header, recentRow, well, vstack([pathLabel, statusLabel], spacing: 2), footer], spacing: 12)
+        refusalLabel.isHidden = true
+        let stack = vstack([vstack([header, subtitle], spacing: 4), recentRow, well, vstack([pathLabel, refusalLabel, statusLabel], spacing: 2), footer], spacing: 12)
         stack.translatesAutoresizingMaskIntoConstraints = false
         v.addSubview(stack)
         NSLayoutConstraint.activate([
@@ -130,6 +155,7 @@ final class DriveFolderPicker: NSViewController, NSOutlineViewDataSource, NSOutl
             stack.trailingAnchor.constraint(equalTo: v.trailingAnchor, constant: -20),
             stack.bottomAnchor.constraint(equalTo: v.bottomAnchor, constant: -16),
             header.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            subtitle.widthAnchor.constraint(lessThanOrEqualTo: stack.widthAnchor),
             well.widthAnchor.constraint(equalTo: stack.widthAnchor),
             footer.widthAnchor.constraint(equalTo: stack.widthAnchor),
             recentRow.widthAnchor.constraint(lessThanOrEqualTo: stack.widthAnchor),
@@ -149,8 +175,13 @@ final class DriveFolderPicker: NSViewController, NSOutlineViewDataSource, NSOutl
 
     // MARK: Loading
 
-    private func load(_ node: Node) async {
+    private func load(_ node: Node, fresh: Bool = false) async {
         guard node.children == nil, !node.loading else { return }
+        if !fresh, let known = options.cached?(node.path) {
+            node.children = known.filter { $0.isDir }.map { Node(name: $0.name, path: $0.path, parent: node) }
+            outline.reloadItem(node, reloadChildren: true)
+            return
+        }
         node.loading = true
         statusLabel.stringValue = L("正在读取…", "Loading…")
         let entries = await engine.listPath(remote: remote, path: node.path)
@@ -195,7 +226,12 @@ final class DriveFolderPicker: NSViewController, NSOutlineViewDataSource, NSOutl
     private func updatePath() {
         let p = selectedPath
         pathLabel.stringValue = "\(rootName):" + (p.isEmpty ? "" : p + "/")
+        let why = refusal(p)
+        refusalLabel.stringValue = why ?? ""
+        refusalLabel.isHidden = why == nil
+        chooseButton?.isEnabled = why == nil
     }
+    private func refusal(_ p: String) -> String? { options.refusal?(p) }
 
     // MARK: Actions
 
@@ -233,7 +269,7 @@ final class DriveFolderPicker: NSViewController, NSOutlineViewDataSource, NSOutl
                         if let n = parent.children?.first(where: { $0.name == p }) { parent = n }
                     }
                     parent.children = nil
-                    await self.load(parent)
+                    await self.load(parent, fresh: true)
                     self.reveal(path: path)
                 }
             }
@@ -241,11 +277,24 @@ final class DriveFolderPicker: NSViewController, NSOutlineViewDataSource, NSOutl
     }
 
     private func finish(_ path: String?) {
-        if let path { Self.remember(path, remote: remote) }
+        if let path { Self.remember(path, remote: remote, key: options.recentsKey) }
         let c = completion
         completion = nil
         if presentingViewController != nil { dismiss(nil) } else { view.window?.close() }
         c?(path)
+    }
+
+    // MARK: Self-test hooks
+
+    var testSelectedPath: String { selectedPath }
+    var testChooseEnabled: Bool { chooseButton?.isEnabled ?? false }
+    var testRefusal: String { refusalLabel.isHidden ? "" : refusalLabel.stringValue }
+    var testTitle: String { options.title ?? "" }
+    func testReveal(_ p: String) { reveal(path: p) }
+    /// Like clicking Choose (refused while the button is off)
+    @discardableResult func testChoose() -> Bool {
+        guard chooseButton.isEnabled, refusal(selectedPath) == nil else { return false }
+        finish(selectedPath); return true
     }
 
     // MARK: Outline data source / delegate
@@ -295,11 +344,20 @@ final class DriveFolderPicker: NSViewController, NSOutlineViewDataSource, NSOutl
             return c
         }()
         let isRoot = n === root
+        let refused = refusal(n.path) != nil
         cell.imageView?.image = NSImage(systemSymbolName: isRoot ? "externaldrive.fill" : "folder.fill", accessibilityDescription: nil)
-        cell.imageView?.contentTintColor = isRoot ? .secondaryLabelColor : Theme.accent
+        cell.imageView?.contentTintColor = isRoot ? .secondaryLabelColor : refused ? .tertiaryLabelColor : Theme.accent
         cell.textField?.stringValue = isRoot ? rootName : n.name
-        cell.textField?.textColor = .labelColor
+        cell.textField?.textColor = refused ? .tertiaryLabelColor : .labelColor
         if n.loading { cell.textField?.stringValue += "  …" }
+        if let cur = options.currentPath, n.path == cur, !n.loading {
+            // "where you are now" tag after the name
+            let s = NSMutableAttributedString(string: cell.textField?.stringValue ?? "",
+                                              attributes: [.font: NSFont.systemFont(ofSize: 13), .foregroundColor: cell.textField?.textColor ?? .labelColor])
+            s.append(NSAttributedString(string: "   " + L("当前位置", "You're here"),
+                                        attributes: [.font: NSFont.systemFont(ofSize: 11, weight: .medium), .foregroundColor: Theme.accent]))
+            cell.textField?.attributedStringValue = s
+        }
         return cell
     }
 }

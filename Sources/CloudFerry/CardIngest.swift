@@ -250,9 +250,9 @@ struct CardFacts: Equatable, Sendable {
     }
     func summary() -> String {
         var parts: [String] = []
-        if clipCount > 0 { parts.append(L("\(clipCount) 个片段", clipCount == 1 ? "1 clip" : "\(clipCount) clips")) }
-        if photoCount > 0 { parts.append(L("\(photoCount) 张照片", photoCount == 1 ? "1 photo" : "\(photoCount) photos")) }
-        if parts.isEmpty { parts.append(L("\(fileCount) 个文件", fileCount == 1 ? "1 file" : "\(fileCount) files")) }
+        if clipCount > 0 { parts.append((clipCount == 1 ? L("1 个片段", "1 clip") : L("\(clipCount) 个片段", "\(clipCount) clips"))) }
+        if photoCount > 0 { parts.append((photoCount == 1 ? L("1 张照片", "1 photo") : L("\(photoCount) 张照片", "\(photoCount) photos"))) }
+        if parts.isEmpty { parts.append((fileCount == 1 ? L("1 个文件", "1 file") : L("\(fileCount) 个文件", "\(fileCount) files"))) }
         if dayCounts.count > 1 { parts.append(L("\(dayCounts.count) 天", "\(dayCounts.count) days")) }
         parts.append(Format.bytes(totalBytes))
         return parts.joined(separator: " · ")
@@ -443,17 +443,24 @@ enum FakeCards {
         return "FAKE-" + String(repeating: "0", count: max(0, 16 - hex.count)) + hex
     }
     static func isFake(_ url: URL) -> Bool { roots.contains { $0.path == url.standardizedFileURL.path } }
+    static func isFakeDrive(_ url: URL) -> Bool { driveRoots.contains { $0.path == url.standardizedFileURL.path } }
+    /// Test runs: folders in CLOUDFERRY_FAKE_DRIVES behave like an external SSD that isn't a camera card.
+    /// Create them before launch (URL standardisation of /private/tmp paths depends on the folder existing).
+    static let driveRoots: [URL] = {
+        guard isTestDataDir, let s = ProcessInfo.processInfo.environment["CLOUDFERRY_FAKE_DRIVES"], !s.isEmpty else { return [] }
+        return s.split(separator: ":").map { URL(fileURLWithPath: String($0), isDirectory: true).standardizedFileURL }
+    }()
     static func card(containing url: URL) -> SourceVolume? {
-        guard !roots.isEmpty else { return nil }
+        guard !roots.isEmpty || !driveRoots.isEmpty else { return nil }
         let p = url.standardizedFileURL.path
-        for r in roots where !ejected.contains(r.path) && (p == r.path || p.hasPrefix(r.path + "/")) {
+        for r in roots + driveRoots where !ejected.contains(r.path) && (p == r.path || p.hasPrefix(r.path + "/")) {
             return SourceVolume(rootURL: r, name: r.lastPathComponent, uuid: uuid(for: r), isExternal: true)
         }
         return nil
     }
     /// Fake cards as volumes (64 GB cards, used = size of the folder)
     static func volumes() -> [VolumeInfo] {
-        roots.filter { !ejected.contains($0.path) && FileManager.default.fileExists(atPath: $0.path) }.map { r in
+        (roots + driveRoots).filter { !ejected.contains($0.path) && FileManager.default.fileExists(atPath: $0.path) }.map { r in
             var used: Int64 = 0
             if let e = FileManager.default.enumerator(at: r, includingPropertiesForKeys: [.fileSizeKey]) {
                 for case let u as URL in e { used += Int64((try? u.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) }
@@ -753,10 +760,11 @@ extension QueueEngine {
         return ids
     }
 
-    /// Safety net for card uploads: anything an upload would replace in the cloud is moved to
-    /// "<remote>:_CloudFerry-replaced/<time>/<destination>" instead of being lost (rclone --backup-dir, outside the destination).
+    /// Safety net for uploads (always for cards; for other uploads per Settings → Same name already in the cloud):
+    /// anything an upload would replace in the cloud is moved to "<remote>:_CloudFerry-replaced/<time>/<destination>"
+    /// instead of being lost (rclone --backup-dir, outside the destination).
     func backupDir(for job: TransferJob) -> String? {
-        guard job.direction == .upload, job.volumeUUID != nil || job.cardFolder != nil, !job.destIsLocal,
+        guard job.direction == .upload, !job.destIsLocal,
               let c = job.destFs.firstIndex(of: ":") else { return nil }
         let name = String(job.destFs[..<c])
         // A Shared drive keeps its full spec, so the safety folder sits in the same drive (rclone needs the same config

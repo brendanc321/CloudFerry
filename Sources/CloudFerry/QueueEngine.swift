@@ -596,7 +596,11 @@ final class QueueEngine: ObservableObject {
     // MARK: - 添加任务
 
     /// 从拖入的 URL 创建上传任务（仅保存路径，不拷贝、不遍历，故不卡）
-    func addUploadJobs(sources: [URL], destRemote: String, destPath: String,
+    /// `intoChosenFolder`: the person picked this exact cloud folder (Browse drop / Upload here, New Transfer), so
+    /// files land right in it and folders get one same-named subfolder, wherever they come from. Only quick backups
+    /// into the default backup folder (Transfers page, Dock, Services) use the "DriveName_date" layout for items on
+    /// an external drive.
+    func addUploadJobs(sources: [URL], destRemote: String, destPath: String, intoChosenFolder: Bool = false,
                        settings override: TransferSettings? = nil, presetName: String? = nil) {
         let base = destPath.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
         var added = 0
@@ -610,22 +614,13 @@ final class QueueEngine: ObservableObject {
             let single = !isDir.boolValue
             let vol = SourceVolume.of(url)
             let onCard = (vol?.isExternal ?? false)
-            var label = url.lastPathComponent
-            var rel: String
-            if datedCardFolders, onCard, let v = vol {
-                // 储存卡：备份到「卡名_日期」文件夹，保留卡内目录结构（同一张卡同一天再次备份 = 增量，不重复传）
-                let folder = cardFolderName(volume: v, remote: destRemote, base: base)
-                let relInVol = Self.relativePath(of: url, under: v.rootURL)
-                rel = Self.join(folder, single ? (relInVol as NSString).deletingLastPathComponent : relInVol)
-                if relInVol.isEmpty { label = v.name }
-                renamed.append(folder)
-            } else {
-                // 单个文件直接放进目标文件夹；文件夹则建同名子文件夹
-                rel = single ? "" : url.lastPathComponent
-            }
-            let destDir = Self.join(base, rel)
+            // Settings → Where uploads go & naming
+            let place = uploadPlacement(of: url, single: single, volume: vol, destRemote: destRemote, base: base,
+                                        intoChosenFolder: intoChosenFolder)
+            if let f = place.driveFolder { renamed.append(f) }
+            let destDir = Self.join(base, place.rel)
             var job = TransferJob(
-                sourceFs: url.path, sourceLabel: label,
+                sourceFs: url.path, sourceLabel: place.label,
                 destFs: "\(destRemote):" + destDir, destLabel: destLabel(spec: destRemote, path: destDir),
                 direction: .upload, presetName: presetName ?? selectedPresetName, settings: override ?? settings)
             job.isSingleFile = single
@@ -773,9 +768,42 @@ final class QueueEngine: ObservableObject {
 
     var selectedPresetName: String { Preset.all.first { $0.id == selectedPresetID }?.name ?? L("自定义", "Custom") }
 
-    // 储存卡文件夹命名
-    private func cardFolderName(volume v: SourceVolume, remote: String, base: String) -> String {
-        let stem = Self.sanitize(v.name) + "_" + Self.dayKey(Date())
+    struct UploadPlacement: Equatable {
+        var rel: String              // folder under the destination ("" = right into it)
+        var label: String            // task name
+        var driveFolder: String?     // the "DriveName_date" folder, when one was used
+    }
+
+    /// Where one dropped file or folder goes, relative to the destination folder `base`
+    /// (Settings → Where uploads go & naming). Files land in the folder itself; a folder gets one same-named subfolder.
+    func uploadPlacement(of url: URL, single: Bool, volume vol: SourceVolume?, destRemote: String, base: String,
+                         intoChosenFolder: Bool, now: Date = Date()) -> UploadPlacement {
+        let leaf = single ? "" : url.lastPathComponent
+        let label = url.lastPathComponent
+        if intoChosenFolder {
+            let day = UploadNaming.chosenLayout == .daily ? UploadNaming.dateFolder(now) : ""
+            return UploadPlacement(rel: Self.join(day, leaf), label: label, driveFolder: nil)
+        }
+        switch UploadNaming.quickLayout {
+        case .direct:
+            return UploadPlacement(rel: leaf, label: label, driveFolder: nil)
+        case .daily:
+            return UploadPlacement(rel: Self.join(UploadNaming.dateFolder(now), leaf), label: label, driveFolder: nil)
+        case .driveDate:
+            // An external drive gets its own "DriveName_date" folder, so same-named files from different drives never
+            // overwrite each other (the same drive again that day = the same folder: incremental). Files on this Mac go straight in.
+            guard let v = vol, v.isExternal else { return UploadPlacement(rel: leaf, label: label, driveFolder: nil) }
+            let folder = cardFolderName(volume: v, remote: destRemote, base: base, now: now)
+            let relInVol = Self.relativePath(of: url, under: v.rootURL)
+            if relInVol.isEmpty { return UploadPlacement(rel: folder, label: v.name, driveFolder: folder) }   // the whole drive
+            let inside = UploadNaming.keepDrivePath ? (single ? (relInVol as NSString).deletingLastPathComponent : relInVol) : leaf
+            return UploadPlacement(rel: Self.join(folder, inside), label: label, driveFolder: folder)
+        }
+    }
+
+    // 外接硬盘「盘名_日期」文件夹命名（日期写法跟储存卡备份的「日期格式」一致）
+    private func cardFolderName(volume v: SourceVolume, remote: String, base: String, now: Date = Date()) -> String {
+        let stem = Self.sanitize(v.name) + "_" + UploadNaming.dateFolder(now)
         let all = jobs + history
         var n = 1
         while n < 100 {
@@ -1062,7 +1090,7 @@ final class QueueEngine: ObservableObject {
 
         let endpoint: String
         var config = buildConfig(job.settings)
-        if let bd = backupDir(for: job) { config["BackupDir"] = bd }   // card uploads: replaced files are moved aside, never lost
+        applyConflictRule(&config, for: job)   // same name in the cloud: move aside / rename old / replace / skip (cards: always move aside)
         var body: [String: Any] = ["_async": true, "_group": job.group, "_config": config]
         if job.isSingleFile == true {
             // 单个文件：用 copyfile 放进目标文件夹（sync/copy 不接受文件作为来源）
@@ -1469,7 +1497,8 @@ final class QueueEngine: ObservableObject {
                 var out: [VolumeInfo] = []
                 for var v in QueueEngine.mountedVolumeCandidates() {
                     let key = v.url.path + "|" + (v.uuid ?? "")
-                    let cls = newCache[key] ?? VolumeClassifier.classify(v.url, ownBundleVolume: own, fake: FakeCards.isFake(v.url))
+                    let cls = FakeCards.isFakeDrive(v.url) ? (VolumeKind.drive, nil)
+                        : newCache[key] ?? VolumeClassifier.classify(v.url, ownBundleVolume: own, fake: FakeCards.isFake(v.url))
                     newCache[key] = cls
                     v.kind = cls.0; v.format = cls.1
                     if v.kind == .cameraCard || v.kind == .drive { out.append(v) }
@@ -1660,6 +1689,14 @@ final class QueueEngine: ObservableObject {
         if s.ignoreExisting { args += ["--ignore-existing"] }
         if s.trackRenames { args += ["--track-renames"] }
         if s.immutable { args += ["--immutable"] }
+        switch UploadNaming.conflict {   // Settings → Same name already in the cloud (uploads)
+        case .moveAside:
+            let remoteWord = L("网盘", "remote"), timeWord = L("时间", "time")
+            args += ["--backup-dir", "\"<" + remoteWord + ">:" + Self.replacedFolder + "/<" + timeWord + ">/…\""]
+        case .renameOld: args += ["--suffix", "\"\(UploadNaming.oldSuffix())\"", "--suffix-keep-extension"]
+        case .skip: if !s.ignoreExisting { args += ["--ignore-existing"] }
+        case .overwrite: break
+        }
         if !s.orderBy.isEmpty { args += ["--order-by", "\"\(s.orderBy)\""] }
         args += ["--low-level-retries", "\(s.lowLevelRetries)"]
         args += ["--buffer-size", "\(s.bufferSizeMiB)Mi"]
@@ -2304,7 +2341,10 @@ final class QueueEngine: ObservableObject {
             // v1.4: failures saved by v1.3 have no errorKind: classify their message, so the row names the real cause
             // ("Source not found" when the card was out) and a card task can resume when its card comes back
             if c.status == .failed, c.errorKind == nil, let e = c.error, !e.isEmpty {
-                c.errorKind = (e.hasPrefix("找不到来源") || e.hasPrefix("Source not found")) ? .sourceMissing
+                // Records from v1.3 are in Chinese or English only; the path check doesn't depend on the language at all
+                // (the message is always "<Source not found in some language>" + the source path)
+                let missing = e.hasPrefix("找不到来源") || e.hasPrefix("Source not found") || (c.sourceIsLocal && !c.sourceFs.isEmpty && e.hasSuffix(c.sourceFs))
+                c.errorKind = missing ? .sourceMissing
                     : Self.classifyJobError(e, direction: c.direction, destIsLocal: c.destIsLocal, networkUp: true, sourceIsLocal: c.sourceIsLocal)
             }
             return c

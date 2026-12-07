@@ -46,47 +46,159 @@ final class SettingsVC: NSViewController, Refreshable {
         engine.scheduleSave(); updateRAM(); updatePreview()
     }
 
+    // Simple / Geek: the advanced cards live in one stack that's hidden in Simple mode (values keep working)
+    private let advancedStack = NSStackView()
+    private var geekHint: NSView?
+    private var levelSeg: NSSegmentedControl?
+    private let levelCaption = makeLabel("", color: .secondaryLabelColor, multiline: true)
+    private var modeGeneration = 0
+    /// Self-test hooks
+    var advancedVisible: Bool { !advancedStack.isHidden }
+    var geekHintVisible: Bool { !(geekHint?.isHidden ?? true) }
+    var languagePopUp: LanguagePopUp?
+    func selectMode(_ m: SettingsMode, animated: Bool) {
+        SettingsMode.set(m)
+        levelSeg?.selectedSegment = m == .geek ? 1 : 0
+        applyMode(m, animated: animated)
+    }
+
     private func rebuild() {
         content.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        advancedStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
         add(pageHeader(L("上传设置", "Settings"),
                        subtitleText: L("改动自动保存。新任务直接使用；已在排队的任务保留原来的设置。",
                                        "Saved automatically. New tasks use these; waiting tasks keep theirs.")))
         add(staleBar)
         updateStaleBar()
         content.setCustomSpacing(24, after: content.arrangedSubviews.last!)
+        add(levelCard())
         add(appearanceCard())
         add(headerCard())
         add(connectionCard())
         add(behaviorCard())
+        add(uploadNamingCard())
         add(cardBackupsCard())
-        let adv = sectionHeader(L("高级参数", "Advanced"), detail: L("一般不用改，选好预设即可", "Usually fine as set by the preset"))
-        add(adv)
-        content.setCustomSpacing(28, after: content.arrangedSubviews[content.arrangedSubviews.count - 2])
-        add(ramCard())
-        add(concurrencyCard())
-        add(driveCard())
-        add(bandwidthCard())
-        add(reliabilityCard())
-        add(integrityCard())
-        add(filterCard())
-        add(memoryCard())
-        add(previewCard())
-        add(languageCard())
+        let hint = geekHintRow()
+        geekHint = hint
+        add(hint)
+
+        // Geek only: every rclone tuning option
+        advancedStack.orientation = .vertical
+        advancedStack.alignment = .leading
+        advancedStack.spacing = 16
+        advancedStack.translatesAutoresizingMaskIntoConstraints = false
+        for v in [sectionHeader(L("高级参数", "Advanced"), detail: L("一般不用改，选好预设即可", "Usually fine as set by the preset")),
+                  ramCard(), concurrencyCard(), driveCard(), bandwidthCard(), reliabilityCard(), integrityCard(),
+                  filterCard(), memoryCard(), previewCard()] {
+            advancedStack.addArrangedSubview(v); pinWidth(v, to: advancedStack)
+        }
+        advancedStack.setCustomSpacing(12, after: advancedStack.arrangedSubviews[0])
+        content.setCustomSpacing(28, after: hint)
+        add(advancedStack)
+        applyMode(SettingsMode.current(for: engine), animated: false)
         updateRAM(); updatePreview()
     }
     private func add(_ v: NSView) { content.addArrangedSubview(v); pinWidth(v, to: content) }
 
-    /// 界面语言（默认英文；中文切换放在设置页最底部）
-    private func languageCard() -> NSView {
-        let card = CardBox(title: L("语言", "Language"))
-        let lang = NSSegmentedControl(labels: ["English", "简体中文"], trackingMode: .selectOne, target: nil, action: nil)
-        lang.selectedSegment = Loc.current == .zh ? 1 : 0
-        lang.selectedSegmentBezelColor = Theme.accent.withAlphaComponent(0.85)
-        lang.onAction { Loc.set(lang.selectedSegment == 1 ? .zh : .en) }
-        card.addRow(captionedRow(title: L("界面语言", "Interface language"),
-                                 caption: L("立即生效，不用重启。", "Takes effect immediately, no restart needed."),
-                                 control: lang))
+    /// Top of the page: interface language + Simple / Geek
+    private func levelCard() -> NSView {
+        let card = CardBox(title: nil)
+        let globe = symbolView("globe", color: Theme.accent, size: 17)!
+        globe.setAccessibilityElement(false)
+        let pop = LanguagePopUp(controlSize: .large, fontSize: 14)
+        pop.widthAnchor.constraint(greaterThanOrEqualToConstant: 220).isActive = true
+        languagePopUp = pop
+        let langTitle = makeLabel(L("界面语言", "Language")); langTitle.font = .systemFont(ofSize: 14, weight: .semibold)
+        let langText = vstack([langTitle, captionLabel(L("立即生效，不用重启。", "Takes effect immediately, no restart needed."), maxWidth: 420)], spacing: 3)
+        langText.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        langText.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        add(to: card, hstack([globe, langText, flexibleSpacer(), pop], spacing: 12, alignment: .centerY))
+        card.addDivider()
+
+        let mode = SettingsMode.current(for: engine)
+        let seg = NSSegmentedControl(labels: [L("简单", "Simple"), L("极客", "Geek")], trackingMode: .selectOne, target: nil, action: nil)
+        seg.controlSize = .large
+        seg.font = .systemFont(ofSize: 13, weight: .medium)
+        seg.selectedSegment = mode == .geek ? 1 : 0
+        seg.selectedSegmentBezelColor = Theme.accent.withAlphaComponent(0.85)
+        seg.setContentHuggingPriority(.required, for: .horizontal)
+        seg.setContentCompressionResistancePriority(.required, for: .horizontal)
+        seg.setAccessibilityLabel(L("设置模式", "Settings level"))
+        seg.onAction { [weak self] in self?.selectMode(seg.selectedSegment == 1 ? .geek : .simple, animated: true) }
+        levelSeg = seg
+        let icon = symbolView("slider.horizontal.3", color: Theme.accent, size: 16)!
+        icon.setAccessibilityElement(false)
+        let levelTitle = makeLabel(L("设置模式", "Settings level")); levelTitle.font = .systemFont(ofSize: 14, weight: .semibold)
+        levelCaption.font = Typo.caption
+        levelCaption.widthAnchor.constraint(lessThanOrEqualToConstant: 460).isActive = true
+        let levelText = vstack([levelTitle, levelCaption], spacing: 3)
+        levelText.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        levelText.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        // Same icon column width so both titles line up
+        for v in [globe, icon] { v.widthAnchor.constraint(equalToConstant: 22).isActive = true }
+        add(to: card, hstack([icon, levelText, flexibleSpacer(), seg], spacing: 12, alignment: .centerY))
         return card
+    }
+
+    /// Simple mode only: where the rest went, one click away
+    private func geekHintRow() -> NSView {
+        let text = captionLabel(L("并发数、分片大小、重试、过滤和等效 rclone 命令等调优参数在「极客」模式里。",
+                                  "Parallel files, chunk size, retries, filters and the equivalent rclone command are in Geek mode."),
+                                maxWidth: 520, color: .tertiaryLabelColor)
+        text.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let btn = CFButton(L("显示全部参数", "Show all settings"), style: .plain, size: .small) { [weak self] in
+            self?.selectMode(.geek, animated: true)
+        }
+        return hstack([text, flexibleSpacer(), btn], spacing: 12, alignment: .centerY)
+    }
+
+    private func applyMode(_ m: SettingsMode, animated: Bool) {
+        let geek = m == .geek
+        levelCaption.stringValue = geek
+            ? L("显示全部 rclone 调优参数：并发、分片、带宽、重试、校验、过滤……", "Every rclone tuning option: parallelism, chunks, bandwidth, retries, checks, filters…")
+            : L("只显示大多数人需要的选项，调优交给上面的预设。", "Just the choices most people need. Presets take care of the tuning.")
+        modeGeneration += 1
+        let gen = modeGeneration
+        guard let hint = geekHint else { return }
+        let reduce = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        guard animated, !reduce, view.window != nil else {
+            advancedStack.isHidden = !geek; advancedStack.alphaValue = 1
+            hint.isHidden = geek; hint.alphaValue = 1
+            return
+        }
+        let doc = (view as? NSScrollView)?.documentView ?? view
+        if geek {
+            advancedStack.alphaValue = 0
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.3
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                ctx.allowsImplicitAnimation = true
+                hint.isHidden = true
+                advancedStack.isHidden = false
+                advancedStack.animator().alphaValue = 1
+                doc.layoutSubtreeIfNeeded()
+            }
+        } else {
+            NSAnimationContext.runAnimationGroup({ ctx in
+                ctx.duration = 0.16
+                advancedStack.animator().alphaValue = 0
+            }, completionHandler: { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self, self.modeGeneration == gen else { return }
+                    hint.alphaValue = 0
+                    NSAnimationContext.runAnimationGroup { ctx in
+                        ctx.duration = 0.24
+                        ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                        ctx.allowsImplicitAnimation = true
+                        self.advancedStack.isHidden = true
+                        hint.isHidden = false
+                        hint.animator().alphaValue = 1
+                        doc.layoutSubtreeIfNeeded()
+                    }
+                    self.advancedStack.alphaValue = 1
+                }
+            })
+        }
     }
 
     private func appearanceCard() -> NSView {
@@ -128,7 +240,41 @@ final class SettingsVC: NSViewController, Refreshable {
                                    caption: L("按用途一键配好所有参数：照片卡（海量小文件）、单个大视频、通宵挂机多张卡……选好后下面的参数会跟着变。",
                                               "One click sets everything for the job: photo cards (many small files), one huge video, overnight multi-card… The options below follow it."),
                                    control: pop))
+        if let remote = engine.defaultDestRemote, !remote.isEmpty {
+            card.addDivider()
+            let path = engine.defaultDestPath.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+            let place = makeLabel(engine.locationName(spec: remote) + ":" + (path.isEmpty ? "/" : path), size: 12, mono: true)
+            place.lineBreakMode = .byTruncatingMiddle
+            place.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            let title = makeLabel(L("备份到", "Backups go to")); title.font = Typo.rowTitle
+            let caption = captionLabel(L("新的备份（插卡、拖进来的文件）默认传到这里；储存卡再按「储存卡备份」里的文件夹结构分开。",
+                                         "New backups (cards and anything you drop in) go here; cards then follow the folder layout under Card backups."),
+                                       maxWidth: 520)
+            let textCol = vstack([title, place, caption], spacing: 3)
+            textCol.setContentHuggingPriority(.defaultLow, for: .horizontal)
+            textCol.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            let change = CFButton(L("更改…", "Change…"), style: .secondary, size: .small) { [weak self] in self?.chooseDestination() }
+            change.setContentHuggingPriority(.required, for: .horizontal)
+            change.setContentCompressionResistancePriority(.required, for: .horizontal)
+            add(to: card, hstack([textCol, flexibleSpacer(), change], spacing: 20, alignment: .centerY))
+        }
         return card
+    }
+
+    /// Pick the default backup folder on the current destination (the card import sheet's folder picker)
+    private func chooseDestination() {
+        guard let remote = engine.defaultDestRemote, !remote.isEmpty else { return }
+        let current = engine.defaultDestPath.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+        DriveFolderPicker.present(from: self, engine: engine, remote: remote, initialPath: current) { [weak self] picked in
+            guard let self, let picked else { return }
+            let p = picked.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+            guard p != current else { return }
+            self.engine.defaultDestPath = p
+            DriveFolderPicker.remember(p, remote: remote)
+            self.engine.scheduleSave()
+            self.engine.addLog(.info, L("以后的备份会传到：", "New backups will go to: ") + self.engine.locationName(spec: remote) + ":" + (p.isEmpty ? "/" : p))
+            self.rebuild()
+        }
     }
 
     private func connectionCard() -> NSView {
@@ -186,11 +332,6 @@ final class SettingsVC: NSViewController, Refreshable {
             L("插入储存卡/SSD 时自动检测并在「传输队列」里提示一键备份。关闭后仍可在列表里手动备份。",
               "When a card/SSD is plugged in, detect it and offer one-click backup on the Transfers screen. When off, you can still back up manually from the list."),
             get: { self.engine.autoDetectVolumes }, set: { self.engine.autoDetectVolumes = $0 }))
-        card.addDivider()
-        add(to: card, rowToggle(L("其他外接硬盘里的文件放进「盘名_日期」文件夹", "Files from other external drives go into “DriveName_date” folders"),
-            L("从不是相机储存卡的外接硬盘里拖出来的文件，备份到独立的「盘名_日期」文件夹，不同硬盘里的同名文件不会互相覆盖。相机储存卡按下面「储存卡备份」的文件夹结构命名。",
-              "Files dragged from an external drive that isn't a camera card go into their own “DriveName_date” folder, so same-named files from different drives never overwrite each other. Camera cards use the folder layout under Card backups below."),
-            get: { self.engine.datedCardFolders }, set: { self.engine.datedCardFolders = $0 }))
         card.addDivider()
         add(to: card, rowToggle(L("上传完成后自动核对", "Auto-check after each upload"),
             L("传完立即核对一遍网盘里的文件清单和大小（几秒到几分钟，不重新读卡）。rclone 上传时已对每个文件做过 MD5 校验，再加上这一步确认没有漏传，就会显示「已校验·可放心格式化」。想要最严格的逐个哈希比对，可在任务卡片上点盾牌图标做「完整校验」。",
@@ -470,6 +611,150 @@ final class SettingsVC: NSViewController, Refreshable {
     }
 }
 
+
+// MARK: - Where uploads go & naming (files and folders that aren't camera cards; same-named files in the cloud)
+
+extension SettingsVC {
+    fileprivate func uploadNamingCard() -> NSView {
+        let card = CardBox(title: L("上传到哪里 · 怎么命名", "Where uploads go & naming"), systemImage: "folder.badge.gearshape")
+        card.identifier = NSUserInterfaceItemIdentifier("upload-naming-card")
+        let base = engine.defaultDestPath.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+        let baseShown = base.isEmpty ? L("网盘根目录", "the top of your Drive") : base
+        let picked = L("成片", "Finals")
+
+        func popup(_ items: [String], selected: Int, width: CGFloat) -> NSPopUpButton {
+            let p = NSPopUpButton()
+            p.addItems(withTitles: items)
+            p.selectItem(at: max(0, selected))
+            p.translatesAutoresizingMaskIntoConstraints = false
+            p.widthAnchor.constraint(equalToConstant: width).isActive = true
+            return p
+        }
+        let chosenPop = popup([L("直接放进那个文件夹", "Right into that folder"),
+                               L("放进当天日期的子文件夹", "Into a dated subfolder")],
+                              selected: ChosenFolderLayout.allCases.firstIndex(of: UploadNaming.chosenLayout) ?? 0, width: 290)
+        let quickPop = popup([L("直接放进备份文件夹", "Right into the backup folder"),
+                              L("每天一个日期文件夹", "A folder for each day"),
+                              L("外接硬盘按「盘名_日期」分开", "A “DriveName_date” folder per drive")],
+                             selected: QuickBackupLayout.allCases.firstIndex(of: UploadNaming.quickLayout) ?? 2, width: 290)
+        let samePop = popup([L("把旧的挪开保存", "Move the old one aside"),
+                             L("两个都留（旧的改名）", "Keep both (rename the old one)"),
+                             L("直接覆盖", "Replace it"),
+                             L("不传（保留网盘里的）", "Skip (keep the cloud copy)")],
+                            selected: ConflictMode.allCases.firstIndex(of: UploadNaming.conflict) ?? 0, width: 290)
+        let keepSwitch = CFSwitch()
+        keepSwitch.isOn = UploadNaming.keepDrivePath
+
+        // Live preview: where a file called clip.mp4 ends up
+        func line() -> NSTextField {
+            let f = makeLabel("", size: 12, color: .labelColor, mono: true)
+            f.lineBreakMode = .byTruncatingMiddle
+            f.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            return f
+        }
+        func tag(_ t: String) -> NSTextField {
+            let f = makeLabel(t, size: 11.5, color: .secondaryLabelColor)
+            f.translatesAutoresizingMaskIntoConstraints = false
+            f.widthAnchor.constraint(equalToConstant: 150).isActive = true
+            return f
+        }
+        let pChosen = line(), pDrive = line(), pMac = line(), pSame = line()
+        let geekNote = makeLabel("", size: 11.5, color: Theme.warning, multiline: true)
+        var keepRowRef: NSView?
+        func update() {
+            let day = UploadNaming.dateFolder()
+            let b = base.isEmpty ? "" : base + "/"
+            pChosen.stringValue = picked + "/" + (UploadNaming.chosenLayout == .daily ? day + "/" : "") + "clip.mp4"
+            switch UploadNaming.quickLayout {
+            case .direct:
+                pDrive.stringValue = b + "clip.mp4"; pMac.stringValue = b + "clip.mp4"
+            case .daily:
+                pDrive.stringValue = b + day + "/clip.mp4"; pMac.stringValue = b + day + "/clip.mp4"
+            case .driveDate:
+                pDrive.stringValue = b + "SSD_" + day + "/" + (UploadNaming.keepDrivePath ? "Project/Final/" : "") + "clip.mp4"
+                pMac.stringValue = b + "clip.mp4"
+            }
+            let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd HHmmss"; f.locale = Locale(identifier: "en_US_POSIX")
+            switch UploadNaming.conflict {
+            case .moveAside: pSame.stringValue = L("旧的 → ", "old one → ") + QueueEngine.replacedFolder + "/" + f.string(from: Date()) + "/" + picked + "/clip.mp4"
+            case .renameOld: pSame.stringValue = L("旧的 → ", "old one → ") + picked + "/clip" + UploadNaming.oldSuffix() + ".mp4"
+            case .overwrite: pSame.stringValue = L("新的替换旧的，旧的不保留", "the new one replaces the old one, which isn't kept")
+            case .skip: pSame.stringValue = L("保留网盘里的，这个不传（上传后的核对会把它列为不一致）", "the cloud copy stays, this one isn't sent (the check after uploading lists it as different)")
+            }
+            keepSwitch.isEnabled = UploadNaming.quickLayout == .driveDate
+            keepRowRef?.alphaValue = keepSwitch.isEnabled ? 1 : 0.45
+            // Geek switches in the preset are rclone flags that win over this choice
+            let st = engine.settings
+            if st.immutable {
+                geekNote.stringValue = L("极客设置里开着 --immutable：网盘里同名但内容不同的文件会报错，不会被替换，上面的选择不起作用。",
+                                         "Geek setting --immutable is on: a different same-named file in the cloud stops with an error instead of being replaced, so the choice above has no effect.")
+            } else if st.ignoreExisting && UploadNaming.conflict != .skip {
+                geekNote.stringValue = L("极客设置里开着 --ignore-existing：网盘里已有同名文件就不传，等于选了「不传（保留网盘里的）」。",
+                                         "Geek setting --ignore-existing is on: files already in the cloud aren't sent, as if “Skip (keep the cloud copy)” were chosen.")
+            } else { geekNote.stringValue = "" }
+            geekNote.isHidden = geekNote.stringValue.isEmpty
+            updatePreview()   // the equivalent rclone command shows the same-name flags
+        }
+        chosenPop.onAction { UploadNaming.chosenLayout = ChosenFolderLayout.allCases[max(0, chosenPop.indexOfSelectedItem)]; update() }
+        quickPop.onAction { UploadNaming.quickLayout = QuickBackupLayout.allCases[max(0, quickPop.indexOfSelectedItem)]; update() }
+        samePop.onAction { UploadNaming.conflict = ConflictMode.allCases[max(0, samePop.indexOfSelectedItem)]; update() }
+        keepSwitch.onAction { UploadNaming.keepDrivePath = keepSwitch.isOn; update() }
+        // The date format lives under Card backups; keep the preview in step with it
+        let obs = NotificationCenter.default.addObserver(forName: .cfNamingChanged, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { update() }
+        }
+        objc_setAssociatedObject(card, &uploadNamingObserverKey, ObserverBox(obs), .OBJC_ASSOCIATION_RETAIN)
+
+        add(to: card, captionedRow(title: L("拖进选好的文件夹", "Into a folder you picked"),
+            caption: L("在「浏览网盘」里拖进某个文件夹、用「上传到这里」，或在「新建任务」里选好文件夹。拖进来的文件夹会保留成一个同名文件夹。",
+                       "Dropping onto a folder in Browse, Upload here, or a folder chosen in New Transfer. A dropped folder stays one folder with the same name."),
+            control: chosenPop))
+        card.addDivider()
+        add(to: card, captionedRow(title: L("快速备份", "Quick backups"),
+            caption: L("拖到「传输队列」页、Dock 图标，或用访达右键的「服务」菜单：放进默认备份文件夹「\(baseShown)」。",
+                       "Dropped on the Transfers page, the Dock icon or Finder's Services menu: they go to your default backup folder “\(baseShown)”."),
+            control: quickPop))
+        let keepRow = captionedRow(title: L("保留硬盘里的文件夹路径", "Keep the drive's folders"),
+            caption: L("只对「盘名_日期」有效。开着：盘里 Project/Final/clip.mp4 会放进 盘名_日期/Project/Final/。关掉：直接放进 盘名_日期/。这台 Mac 上的文件总是直接放进去。",
+                       "Only for “DriveName_date”. On: Project/Final/clip.mp4 on the drive goes to DriveName_date/Project/Final/. Off: straight into DriveName_date/. Files from this Mac always go straight in."),
+            control: keepSwitch)
+        keepRowRef = keepRow
+        add(to: card, keepRow)
+        card.addDivider()
+        add(to: card, captionedRow(title: L("网盘里已有同名文件时", "Same name already in the cloud"),
+            caption: L("内容完全一样的文件总是直接跳过，不会重传。储存卡备份始终把旧的挪到「\(QueueEngine.replacedFolder)」，卡里的素材一个不丢。",
+                       "Identical files are always skipped, never sent twice. Card backups always move the old one to “\(QueueEngine.replacedFolder)”, so nothing from a card is lost."),
+            control: samePop))
+
+        // Preview well
+        let well = themedBox(fill: Theme.controlFill, radius: Theme.Radius.small, border: 0)
+        let rows: [NSView] = [
+            hstack([osdLabel(L("预览", "PREVIEW"), color: Theme.accent), flexibleSpacer()], spacing: 6),
+            hstack([tag(L("拖进「\(picked)」", "Dropped into “\(picked)”")), pChosen], spacing: 8),
+            hstack([tag(L("快速备份 · 外接硬盘", "Quick · external drive")), pDrive], spacing: 8),
+            hstack([tag(L("快速备份 · 这台 Mac", "Quick · this Mac")), pMac], spacing: 8),
+            hstack([tag(L("同名文件", "Same name")), pSame], spacing: 8),
+            geekNote,
+            captionLabel(L("日期的写法在下面「储存卡备份 → 日期格式」里改。", "Change how dates are written under Card backups → Date format, below."), maxWidth: nil),
+        ]
+        let pv = vstack(rows, spacing: 5)
+        pv.translatesAutoresizingMaskIntoConstraints = false
+        well.addSubview(pv)
+        NSLayoutConstraint.activate([
+            pv.topAnchor.constraint(equalTo: well.topAnchor, constant: 10),
+            pv.bottomAnchor.constraint(equalTo: well.bottomAnchor, constant: -10),
+            pv.leadingAnchor.constraint(equalTo: well.leadingAnchor, constant: 12),
+            pv.trailingAnchor.constraint(equalTo: well.trailingAnchor, constant: -12),
+            geekNote.widthAnchor.constraint(lessThanOrEqualTo: pv.widthAnchor),
+        ])
+        for r in rows { r.widthAnchor.constraint(lessThanOrEqualTo: pv.widthAnchor).isActive = true }
+        add(to: card, well)
+        update()
+        return card
+    }
+}
+
+private var uploadNamingObserverKey: UInt8 = 0
 
 // MARK: - Card backups (shoot naming template, insert behaviour, eject, remembered names)
 
