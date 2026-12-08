@@ -175,11 +175,11 @@ final class TourArtView: NSView {
         // Meter
         let meter = sprite(NSRect(x: 382, y: 2, width: 218, height: 186)) { _ in
             Art.osd("↑ " + L("上传", "Upload"), at: NSPoint(x: 2, y: 4), size: 10, color: .tertiaryLabelColor)
-            let big = NSAttributedString(string: "118", attributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 46, weight: .semibold), .foregroundColor: NSColor.labelColor])
+            let big = NSAttributedString(string: "118", attributes: [.font: Typo.number(46, .semibold), .foregroundColor: NSColor.labelColor])
             big.draw(at: NSPoint(x: 0, y: 16))
             Art.osd("MB/s", at: NSPoint(x: big.size().width + 6, y: 50), size: 11, color: Theme.accent)
             Art.fill(NSRect(x: 2, y: 128, width: 200, height: 1), Theme.hairline, cut: 0)
-            let n = NSAttributedString(string: "32×", attributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 22, weight: .semibold), .foregroundColor: Theme.accent])
+            let n = NSAttributedString(string: "32×", attributes: [.font: Typo.number(22, .semibold), .foregroundColor: Theme.accent])
             n.draw(at: NSPoint(x: 0, y: 140))
             Art.text(L("个文件同时传", "files at once"), at: NSPoint(x: n.size().width + 8, y: 148), font: .systemFont(ofSize: 12, weight: .medium), color: .secondaryLabelColor)
         }

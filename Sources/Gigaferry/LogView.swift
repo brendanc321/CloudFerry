@@ -82,7 +82,7 @@ final class LogVC: NSViewController, Refreshable {
 
     private func configure(_ tv: NSTextView) {
         tv.isEditable = false
-        tv.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
+        tv.font = Typo.osd(11, .regular)
         tv.drawsBackground = true
         tv.backgroundColor = .textBackgroundColor
         tv.textContainerInset = NSSize(width: 6, height: 6)
@@ -99,11 +99,11 @@ final class LogVC: NSViewController, Refreshable {
         let out = NSMutableAttributedString()
         for e in entries.suffix(800) {
             let time = NSAttributedString(string: tf.string(from: e.time) + " ",
-                attributes: [.foregroundColor: NSColor.tertiaryLabelColor, .font: NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)])
+                attributes: [.foregroundColor: NSColor.tertiaryLabelColor, .font: Typo.osd(11, .regular)])
             let tag = NSAttributedString(string: "[\(e.level.tag)] ",
-                attributes: [.foregroundColor: e.level.color, .font: NSFont.monospacedSystemFont(ofSize: 11, weight: .semibold)])
+                attributes: [.foregroundColor: e.level.color, .font: Typo.osd(11, .semibold)])
             let msg = NSAttributedString(string: e.message + "\n",
-                attributes: [.foregroundColor: NSColor.labelColor, .font: NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)])
+                attributes: [.foregroundColor: NSColor.labelColor, .font: Typo.osd(11, .regular)])
             out.append(time); out.append(tag); out.append(msg)
         }
         eventView.textStorage?.setAttributedString(out)

@@ -10,6 +10,11 @@ do {
     }
 }
 
+// Self-test: monospaced fonts are kept and never nil (MonoFontsSelfTest.swift); touches no data
+if ProcessInfo.processInfo.environment["GIGAFERRY_SELFTEST_FONTS"] != nil {
+    MainActor.assumeIsolated { MonoFontsSelfTest.run() }
+}
+
 // 构建期图标生成：由已编译的二进制渲染 iconset（绕开 swift 解释器的 Xcode 许可限制）
 if let iconDir = ProcessInfo.processInfo.environment["GIGAFERRY_MAKEICON"] {
     writeIconset(to: iconDir)

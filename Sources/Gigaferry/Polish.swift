@@ -383,7 +383,7 @@ final class SidebarItem: NSView {
         icon.imageAlignment = .alignCenter
         label.stringValue = title
         label.font = .systemFont(ofSize: 13)
-        badge.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
+        badge.font = Typo.number(11, .semibold)
         badge.alignment = .right
         for v in [icon, label, badge] { v.translatesAutoresizingMaskIntoConstraints = false; addSubview(v) }
         NSLayoutConstraint.activate([

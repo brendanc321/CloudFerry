@@ -408,7 +408,7 @@ final class LiveTelemetryCard: CardBox {
         addRow(head)
 
         // 左：大号速度 + 小指标；右：曲线
-        speedBig.font = NSFont.monospacedSystemFont(ofSize: 29, weight: .semibold)
+        speedBig.font = Typo.metric(29)
         speedBits.font = Typo.number(13, .medium)
         func kv(_ k: String, _ v: NSTextField) -> NSView {
             let kl = makeLabel(k, color: .tertiaryLabelColor); kl.font = .systemFont(ofSize: 11, weight: .medium)

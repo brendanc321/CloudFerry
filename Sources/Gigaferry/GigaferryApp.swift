@@ -398,7 +398,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         item.button?.image = menuBarGlyph(.idle)
         item.button?.imagePosition = .imageLeading
-        item.button?.font = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .medium)
+        item.button?.font = Typo.number(11.5, .medium)
         item.button?.toolTip = "Gigaferry"
         statusItem = item
         rebuildStatusMenu()

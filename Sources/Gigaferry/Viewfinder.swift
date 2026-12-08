@@ -15,9 +15,9 @@ extension Theme {
 }
 
 extension Typo {
-    /// 屏显字体：SF Mono
+    /// 屏显字体：SF Mono（MonoFonts.swift 里统一创建并常驻）
     static func osd(_ size: CGFloat = 10.5, _ w: NSFont.Weight = .semibold) -> NSFont {
-        NSFont.monospacedSystemFont(ofSize: size, weight: w)
+        MonoFonts.font(size, w, .mono)
     }
 }
 

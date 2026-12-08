@@ -47,7 +47,7 @@ enum Theme {
     enum Radius { static let small: CGFloat = 8, card: CGFloat = 12, pill: CGFloat = 999 }
 
     static func mono(_ size: CGFloat, _ weight: NSFont.Weight = .regular) -> NSFont {
-        NSFont.monospacedDigitSystemFont(ofSize: size, weight: weight)
+        MonoFonts.font(size, weight, .digits)
     }
 }
 

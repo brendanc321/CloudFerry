@@ -562,7 +562,7 @@ final class SettingsVC: NSViewController, Refreshable {
 
     private func previewCard() -> NSView {
         let card = CardBox(title: L("等效 rclone 命令（透明 · 可学习）", "Equivalent rclone command (transparent & learnable)"), systemImage: "terminal")
-        previewLabel.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
+        previewLabel.font = Typo.osd(11, .regular)
         previewLabel.textColor = Theme.accent
         previewLabel.isSelectable = true
         let box = themedBox(fill: Theme.terminalBG, stroke: Theme.hairline, radius: Theme.Radius.small)

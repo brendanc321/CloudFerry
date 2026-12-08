@@ -18,6 +18,14 @@ APP="${GIGAFERRY_APP_OUT:-build/${APP_NAME}.app}"   # override to build next to 
 BIN_NAME="$APP_NAME"          # executable inside the bundle (what Activity Monitor shows)
 SPM_PRODUCT="$APP_NAME"     # SwiftPM target / module name (Package.swift)
 
+# Monospaced fonts must come from MonoFonts (Typo.osd / Typo.number / Typo.metric / Theme.mono): the AppKit
+# factories can return nil under load, and Swift won't let a direct call check for it (see MonoFonts.swift).
+if direct=$(grep -rnE 'monospaced(Digit)?SystemFont\(ofSize' Sources | grep -v '/MonoFonts\.swift:'); then
+  echo "error: call Typo.osd / Typo.number / Typo.metric instead of the AppKit monospaced font factories:" >&2
+  echo "$direct" >&2
+  exit 1
+fi
+
 echo "==> swift build ($CONFIG)"
 swift build -c "$CONFIG"
 BIN_PATH="$(swift build -c "$CONFIG" --show-bin-path)/$SPM_PRODUCT"
@@ -83,8 +91,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleExecutable</key><string>${APP_NAME}</string>
   <key>CFBundleIconFile</key><string>${APP_NAME}</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleVersion</key><string>19</string>
-  <key>CFBundleShortVersionString</key><string>1.7.0</string>
+  <key>CFBundleVersion</key><string>20</string>
+  <key>CFBundleShortVersionString</key><string>1.7.1</string>
   <key>CFBundleDocumentTypes</key>
   <array>
     <dict>

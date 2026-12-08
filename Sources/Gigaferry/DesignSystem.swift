@@ -15,8 +15,8 @@ enum Typo {
     static let body = NSFont.systemFont(ofSize: 13, weight: .regular)
     static let caption = NSFont.systemFont(ofSize: 11.5, weight: .regular)
     static let tag = NSFont.systemFont(ofSize: 11, weight: .semibold)
-    static func metric(_ size: CGFloat = 24) -> NSFont { NSFont.monospacedSystemFont(ofSize: size, weight: .semibold) }
-    static func number(_ size: CGFloat = 12, _ w: NSFont.Weight = .regular) -> NSFont { NSFont.monospacedDigitSystemFont(ofSize: size, weight: w) }
+    static func metric(_ size: CGFloat = 24) -> NSFont { MonoFonts.font(size, .semibold, .mono) }
+    static func number(_ size: CGFloat = 12, _ w: NSFont.Weight = .regular) -> NSFont { MonoFonts.font(size, w, .digits) }
 }
 
 extension Theme {
