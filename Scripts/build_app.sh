@@ -1,7 +1,12 @@
 #!/bin/bash
-# Build CloudFerry.app: compile with SwiftPM, then assemble a standard macOS app bundle.
+# Build the app: compile with SwiftPM, then assemble a standard macOS app bundle.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+
+# Product name shown to users: bundle, executable, Dock / Finder / menus, Services item, Info.plist texts.
+# The one place to change it in this script (Scripts/make_dmg.sh has its own APP_NAME; keep them in step).
+# Not the bundle identifier below (com.cloudferry.app), which must stay the same so settings carry over.
+APP_NAME="Gigaferry"
 
 # Prefer the Command Line Tools toolchain (works even if Xcode's license hasn't been accepted).
 if [ -d /Library/Developer/CommandLineTools ]; then
@@ -9,12 +14,13 @@ if [ -d /Library/Developer/CommandLineTools ]; then
 fi
 
 CONFIG="${1:-release}"
-APP="${CLOUDFERRY_APP_OUT:-build/CloudFerry.app}"   # override to build next to a copy that is still running
-BIN_NAME="CloudFerry"
+APP="${GIGAFERRY_APP_OUT:-build/${APP_NAME}.app}"   # override to build next to a copy that is still running
+BIN_NAME="$APP_NAME"          # executable inside the bundle (what Activity Monitor shows)
+SPM_PRODUCT="$APP_NAME"     # SwiftPM target / module name (Package.swift)
 
 echo "==> swift build ($CONFIG)"
 swift build -c "$CONFIG"
-BIN_PATH="$(swift build -c "$CONFIG" --show-bin-path)/$BIN_NAME"
+BIN_PATH="$(swift build -c "$CONFIG" --show-bin-path)/$SPM_PRODUCT"
 
 echo "==> Assembling $APP"
 rm -rf "$APP"
@@ -37,7 +43,7 @@ if [ -f Vendor/rclone ]; then
 fi
 
 echo "==> App icon"
-ICONSET="build/CloudFerry.iconset"
+ICONSET="build/${APP_NAME}.iconset"
 rm -rf "$ICONSET"; mkdir -p "$ICONSET"
 if [ -f Resources/AppIcon.png ]; then
   # Scale the 1024px artwork (Resources/AppIcon.png) to every iconset size
@@ -46,9 +52,9 @@ if [ -f Resources/AppIcon.png ]; then
     px="${spec%%:*}"; name="${spec#*:}"
     sips -z "$px" "$px" Resources/AppIcon.png --out "$ICONSET/$name.png" >/dev/null
   done
-  iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/CloudFerry.icns" && echo "  icon OK (Resources/AppIcon.png)" || echo "  iconutil failed, skipping icon"
-elif CLOUDFERRY_MAKEICON="$ICONSET" "$BIN_PATH" >/dev/null 2>&1 && ls "$ICONSET"/*.png >/dev/null 2>&1; then
-  iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/CloudFerry.icns" 2>/dev/null && echo "  icon OK (drawn in code)" || echo "  iconutil failed, skipping icon"
+  iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/${APP_NAME}.icns" && echo "  icon OK (Resources/AppIcon.png)" || echo "  iconutil failed, skipping icon"
+elif GIGAFERRY_MAKEICON="$ICONSET" "$BIN_PATH" >/dev/null 2>&1 && ls "$ICONSET"/*.png >/dev/null 2>&1; then
+  iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/${APP_NAME}.icns" 2>/dev/null && echo "  icon OK (drawn in code)" || echo "  iconutil failed, skipping icon"
 else
   echo "  icon rendering failed, skipping"
 fi
@@ -66,19 +72,19 @@ for f in Resources/Localizations/*.json; do
 done
 [ -n "$LANGS" ] && echo "  translations:$LANGS" || echo "  translations: none (English and Simplified Chinese only)"
 
-cat > "$APP/Contents/Info.plist" <<'PLIST'
+cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleName</key><string>CloudFerry</string>
-  <key>CFBundleDisplayName</key><string>CloudFerry</string>
-  <key>CFBundleIdentifier</key><string>com.cloudferry.app</string>
-  <key>CFBundleExecutable</key><string>CloudFerry</string>
-  <key>CFBundleIconFile</key><string>CloudFerry</string>
+  <key>CFBundleName</key><string>${APP_NAME}</string>
+  <key>CFBundleDisplayName</key><string>${APP_NAME}</string>
+  <key>CFBundleIdentifier</key><string>com.cloudferry.app</string><!-- unchanged since the first version: same id = same settings, permissions, login item -->
+  <key>CFBundleExecutable</key><string>${APP_NAME}</string>
+  <key>CFBundleIconFile</key><string>${APP_NAME}</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleVersion</key><string>18</string>
-  <key>CFBundleShortVersionString</key><string>1.6.0</string>
+  <key>CFBundleVersion</key><string>19</string>
+  <key>CFBundleShortVersionString</key><string>1.7.0</string>
   <key>CFBundleDocumentTypes</key>
   <array>
     <dict>
@@ -96,9 +102,9 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
   <key>NSServices</key>
   <array>
     <dict>
-      <key>NSMenuItem</key><dict><key>default</key><string>Upload with CloudFerry</string></dict>
-      <key>NSMessage</key><string>uploadWithCloudFerry</string>
-      <key>NSPortName</key><string>CloudFerry</string>
+      <key>NSMenuItem</key><dict><key>default</key><string>Upload with ${APP_NAME}</string></dict>
+      <key>NSMessage</key><string>uploadWithGigaferry</string>
+      <key>NSPortName</key><string>${APP_NAME}</string>
       <key>NSRequiredContext</key><dict/>
       <key>NSSendFileTypes</key><array><string>public.item</string></array>
     </dict>
@@ -107,11 +113,11 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
   <key>NSHighResolutionCapable</key><true/>
   <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
   <key>NSPrincipalClass</key><string>NSApplication</string>
-  <key>NSHumanReadableCopyright</key><string>CloudFerry · MIT License · a front-end for rclone (MIT).</string>
+  <key>NSHumanReadableCopyright</key><string>${APP_NAME} · MIT License · a front-end for rclone (MIT).</string>
   <key>NSAppTransportSecurity</key>
   <dict><key>NSAllowsLocalNetworking</key><true/></dict>
-  <key>NSRemovableVolumesUsageDescription</key><string>CloudFerry reads your memory cards and drives to back them up to the cloud. It never changes or deletes anything on them.</string>
-  <key>NSNetworkVolumesUsageDescription</key><string>CloudFerry reads files on network drives you choose to back up. It never changes or deletes anything on them.</string>
+  <key>NSRemovableVolumesUsageDescription</key><string>${APP_NAME} reads your memory cards and drives to back them up to the cloud. It never changes or deletes anything on them.</string>
+  <key>NSNetworkVolumesUsageDescription</key><string>${APP_NAME} reads files on network drives you choose to back up. It never changes or deletes anything on them.</string>
 </dict>
 </plist>
 PLIST

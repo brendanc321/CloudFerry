@@ -5,7 +5,7 @@ Interpolations \\( … ) become {0}, {1} … placeholders (same order in zh and 
 The English template is the key of every translation file (Resources/Localizations/<code>.json).
 An English argument of the form `cond ? "one" : "many"` yields one entry per branch.
 
-Usage: Scripts/i18n_extract.py [src_dir=Sources/CloudFerry] [out.json]   (no out → summary only)
+Usage: Scripts/i18n_extract.py [src_dir=Sources/Gigaferry] [out.json]   (no out → summary only)
 """
 import sys, os, json, re
 
@@ -103,7 +103,7 @@ def extract(src_dir):
 
 def main(argv):
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    src = argv[1] if len(argv) > 1 else os.path.join(root, 'Sources', 'CloudFerry')
+    src = argv[1] if len(argv) > 1 else os.path.join(root, 'Sources', 'Gigaferry')
     items, skipped = extract(src)
     dyn = sum(1 for x in items if x['args'])
     dest = 'summary only'

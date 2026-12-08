@@ -1,5 +1,5 @@
 #!/bin/bash
-# Download the official rclone binary that CloudFerry bundles, and verify its checksum.
+# Download the official rclone binary that Gigaferry bundles, and verify its checksum.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

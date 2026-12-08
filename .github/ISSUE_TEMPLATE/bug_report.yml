@@ -1,24 +1,24 @@
 name: Bug report
-description: Something in CloudFerry doesn't work as expected
+description: Something in Gigaferry doesn't work as expected
 title: "[Bug] "
 labels: ["bug"]
 body:
   - type: markdown
     attributes:
       value: |
-        Thanks for reporting! The quickest way to help: in CloudFerry open **Help / About → Copy diagnostics** and paste it below.
+        Thanks for reporting! The quickest way to help: in Gigaferry open **Help / About → Copy diagnostics** and paste it below.
 
         Diagnostics only go to your clipboard. Sign-in tokens, secrets, client IDs, emails and your Mac user name are removed,
         but file and folder names from the log can still appear, so please look it over before posting: **this issue is public**.
 
         **Never paste your `rclone.conf`, a sign-in token, or your client secret (`GOCSPX-…`) here.** We will never ask for them.
 
-        Setting up Google? Many sign-in errors are explained here: https://github.com/brendanc321/CloudFerry/blob/main/docs/setup-google.md#troubleshooting
+        Setting up Google? Many sign-in errors are explained here: https://github.com/brendanc321/Gigaferry/blob/main/docs/setup-google.md#troubleshooting
   - type: textarea
     id: what-happened
     attributes:
       label: What happened?
-      description: What did you do, and what went wrong? Copy any error text exactly (CloudFerry's **Details → Copy details** button on a task helps).
+      description: What did you do, and what went wrong? Copy any error text exactly (Gigaferry's **Details → Copy details** button on a task helps).
       placeholder: "I clicked Connect & sign in, chose my account, and Google showed: Error 403: access_denied"
     validations:
       required: true
@@ -42,7 +42,7 @@ body:
   - type: dropdown
     id: area
     attributes:
-      label: Where in CloudFerry?
+      label: Where in Gigaferry?
       options:
         - Connecting / signing in to Google
         - Backing up a camera card (Back up cards window, folder names, Choose…)
@@ -71,15 +71,15 @@ body:
     id: diagnostics
     attributes:
       label: Diagnostics
-      description: In CloudFerry open Help / About → Copy diagnostics, then paste here. Please check it for anything you don't want public first.
+      description: In Gigaferry open Help / About → Copy diagnostics, then paste here. Please check it for anything you don't want public first.
       render: text
     validations:
       required: false
   - type: input
     id: version
     attributes:
-      label: CloudFerry version
-      description: Help / About shows it next to the name, for example v1.4.0. It's also in Diagnostics.
+      label: Gigaferry version
+      description: Help / About shows it next to the name, for example v1.7.0. It's also in Diagnostics.
     validations:
       required: false
   - type: input

@@ -74,7 +74,7 @@ def main():
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     ap = argparse.ArgumentParser()
     ap.add_argument('--dir', default=os.path.join(root, 'Resources', 'Localizations'))
-    ap.add_argument('--src', default=os.path.join(root, 'Sources', 'CloudFerry'))
+    ap.add_argument('--src', default=os.path.join(root, 'Sources', 'Gigaferry'))
     ap.add_argument('--list', action='store_true')
     ap.add_argument('--all', action='store_true')
     ap.add_argument('--strict', action='store_true')

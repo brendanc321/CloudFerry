@@ -2,12 +2,12 @@
 import PackageDescription
 
 let package = Package(
-    name: "CloudFerry",
+    name: "Gigaferry",
     platforms: [.macOS(.v13)],
     targets: [
         .executableTarget(
-            name: "CloudFerry",
-            path: "Sources/CloudFerry"
+            name: "Gigaferry",
+            path: "Sources/Gigaferry"
         )
     ],
     swiftLanguageModes: [.v5]

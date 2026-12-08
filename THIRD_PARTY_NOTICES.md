@@ -1,6 +1,6 @@
 # Third-party notices
 
-CloudFerry bundles the official **rclone** binary (v1.74.3, osx-arm64), downloaded
+Gigaferry bundles the official **rclone** binary (v1.74.3, osx-arm64), downloaded
 from https://downloads.rclone.org and verified by SHA-256 at build time
 (`Scripts/fetch_rclone.sh`). rclone is distributed under the MIT License:
 
